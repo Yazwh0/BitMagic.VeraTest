@@ -1,0 +1,12 @@
+import BM="bm.bmasm";
+
+// Just the KERNAL's text screen: the starting state for test.txt, which writes CTRL with bit 7 set and checks which
+// flash image VERA would reload from. The simulation doesn't reload, and test.txt leaves CTRL as it found it, so the
+// frame at the end should still match the emulator's.
+
+BM.X16Header();
+
+    sei
+    stp                 ; starting state
+    stp                 ; reference
+    rts

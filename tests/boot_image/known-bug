@@ -1,0 +1,2 @@
+VERA as released always reloads the image it was loaded from at power on (image 0), whatever else is written to CTRL with bit 7
+Change: Yazwh0/vera-module boot-image-select

@@ -49,8 +49,9 @@ Each test ends as one of:
 - **KNOWN**: it fails, but the test is for a bug VERA is known to have (its `known-bug` file says which).
 - **FIXED**: a test for a known bug passes, so the VERA being tested has a fix for it.
 
-`frame.png` (the RTL), `reference.png` (the emulator) and `diff.png` (differences in magenta) are left in the test's
-folder.
+`frame.png` (the RTL), `reference.png` (the emulator) and `diff.png` are left in the test's folder. The diff shows
+matching pixels dimmed, and differences in red where only the RTL drew something, green where only the emulator did,
+and yellow where both did in different colours.
 
 ## Testing a change to VERA
 
@@ -97,6 +98,7 @@ r 9F23 A1          # a read, checked
 gap 0              # accesses on back to back cycles, as a 65c816 16-bit store does
 cpu 12             # a faster CPU
 skew 13            # move the CPU's clock against VERA's
+signal fpga_boot_image_r 2   # check a register inside VERA
 frame out.ppm      # save the next whole frame
 ```
 

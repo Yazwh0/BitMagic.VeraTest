@@ -17,6 +17,8 @@
 //   frame <file.ppm>      idle until the next whole frame has been drawn, and write it (640x480, 4 bits a channel)
 //   vram <file>           load 128K of VRAM, and the palette and sprite attributes from it, straight into the RTL
 //   poke <file>           set state that can't be reached over the bus: lines of 'fx_cache <hex>', 'fx_accumulator <hex>'
+//   signal <name> <value> check a signal inside VERA (hex), e.g. 'signal fpga_boot_image_r 2'. A mismatch is a failure,
+//                         as is a name this VERA doesn't have. The name is from top.v, or deeper with dots
 //   print <text>          print a line
 // File names are relative to the script. Exits 1 if any read didn't match, or on an error.
 //
@@ -26,6 +28,7 @@
 
 #include "Vtb_bus.h"
 #include "verilated.h"
+#include "verilated_vpi.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -48,6 +51,9 @@ static const ps_t Hold = 10000;         // address and data held after phi2 fall
 
 static Vtb_bus* tb;
 static ps_t now = 0;
+
+// Verilator's VPI (used by 'signal') asks for the time
+double sc_time_stamp() { return (double)now; }
 static ps_t nextEdge = ClockHalf;
 static ps_t cycleStart = 0;
 static int gap = 3;
@@ -324,6 +330,26 @@ static void run(const std::string& script)
             loadVram(resolve(base, a));
         else if (cmd == "poke")
             poke(resolve(base, a));
+        else if (cmd == "signal")
+        {
+            advanceTo(cycleStart);  // the clock only runs on to the next access otherwise, so catch up to now
+            std::string name = "TOP.tb_bus.top." + a;
+            vpiHandle h = vpi_handle_by_name((PLI_BYTE8*)name.c_str(), nullptr);
+            if (!h)
+            {
+                printf("%s:%d: this VERA has no signal %s\n", script.c_str(), lineNumber, a.c_str());
+                failures++;
+                continue;
+            }
+            s_vpi_value v;
+            v.format = vpiIntVal;
+            vpi_get_value(h, &v);
+            if ((unsigned)v.value.integer != std::stoul(b, nullptr, 16))
+            {
+                printf("%s:%d: signal %s is %X, expected %s\n", script.c_str(), lineNumber, a.c_str(), (unsigned)v.value.integer, b.c_str());
+                failures++;
+            }
+        }
         else if (cmd == "print")
             printf("%s\n", line.substr(line.find("print") + 6).c_str());
         else

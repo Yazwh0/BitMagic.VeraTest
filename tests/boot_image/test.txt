@@ -1,0 +1,34 @@
+# Writing CTRL with bit 7 set reloads VERA's FPGA from flash, from the image (0 to 3) in bits 1:0. The simulation
+# doesn't reload, so this checks the image number given to the FPGA's warm boot, and that BOOT is raised.
+
+w 9F25 82
+idle 2
+signal fpga_boot_image_r 2
+signal fpga_boot_r 1
+
+# bit 7 clear: nothing happens, and the image isn't changed
+w 9F25 01
+idle 2
+signal fpga_boot_r 0
+signal fpga_boot_image_r 2
+
+w 9F25 83
+idle 2
+signal fpga_boot_image_r 3
+signal fpga_boot_r 1
+
+w 9F25 81
+idle 2
+signal fpga_boot_image_r 1
+
+# a plain reset, as now: the image loaded at power on
+w 9F25 80
+idle 2
+signal fpga_boot_image_r 0
+signal fpga_boot_r 1
+
+w 9F25 00
+idle 2
+signal fpga_boot_r 0
+
+frame frame.ppm

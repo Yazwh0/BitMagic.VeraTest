@@ -3,9 +3,16 @@
     python frame.py sim.ppm sim.png [reference.png diff.png]
 
 Uses only the standard library. Channels are 4-bit in the PPM and scaled to
-8-bit by multiplying by 17, as VERA's DAC does. The diff image shows matching
-pixels dimmed and differing pixels in magenta.
+8-bit by multiplying by 17, as VERA's DAC does.
+
+The diff image shows matching pixels dimmed. Differing pixels are coloured by
+where they came from, taking the reference's most common colour as the
+background:
+    red      only the RTL drew something here (the reference is background)
+    green    only the reference drew something here (the RTL is background)
+    yellow   both drew something, in different colours
 """
+from collections import Counter
 import struct
 import sys
 import zlib
@@ -92,20 +99,27 @@ def main():
         print(f"reference is {rw}x{rh}, sim is {w}x{h}")
         return 1
 
+    RTL_ONLY, REF_ONLY, BOTH = (255, 40, 40), (40, 255, 40), (255, 230, 0)
+    background = Counter(ref).most_common(1)[0][0]
     diff, bad = [], 0
+    kinds = Counter()
     first = None
     for i, (s, r) in enumerate(zip(sim, ref)):
         if s == r:
             diff.append(tuple(v // 3 for v in s))
-        else:
-            bad += 1
-            first = first or (i % w, i // w, s, r)
-            diff.append((255, 0, 255))
+            continue
+        bad += 1
+        first = first or (i % w, i // w, s, r)
+        kind = RTL_ONLY if r == background else REF_ONLY if s == background else BOTH
+        kinds[kind] += 1
+        diff.append(kind)
     write_png(sys.argv[4], w, h, diff)
 
     if bad:
         x, y, s, r = first
         print(f"{bad} of {w * h} pixels differ; first at ({x},{y}): sim {s}, reference {r}")
+        print(f"only in the RTL (red) {kinds[RTL_ONLY]}, only in the reference (green) {kinds[REF_ONLY]}, "
+              f"in both but different (yellow) {kinds[BOTH]}")
         print(f"diff written to {sys.argv[4]}")
         return 1
     print("frame matches the reference")

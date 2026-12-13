@@ -25,7 +25,7 @@ if [ ! -x obj_bus/Vtb_bus ] || [ -n "$(find $VERA $MODELS tb_bus.v bus.cpp -newe
     sed -n '/^module SB_MAC16/,/^endmodule/p' "$YOSYS_CELLS" > sb_mac16.v
     # The models come first, so they're used in place of the Lattice IP and of vera's own sim folder.
     # __ICARUS__ selects VERA's behavioural RAM models instead of the Lattice primitives.
-    verilator --cc --exe -O3 --x-assign fast --x-initial fast -Wno-fatal -Wno-lint -Wno-style --public-flat-rw \
+    verilator --cc --exe -O3 --x-assign fast --x-initial fast -Wno-fatal -Wno-lint -Wno-style --public-flat-rw --vpi \
         +define+__ICARUS__ --top-module tb_bus -Mdir obj_bus \
         -y $MODELS -y $VERA -y $VERA/video -y $VERA/graphics -y $VERA/spi -y $VERA/audio \
         tb_bus.v sb_mac16.v bus.cpp > /dev/null
