@@ -1,0 +1,573 @@
+import BM="bm.bmasm";
+
+// VERASOAK: VERABUS's tests (ordinary 8-bit reads and writes of VERA, on a 65C02 or a 65C816) in a loop until a key
+// is pressed, for a long run: does a VERA build stay right for hours?
+//
+// Each round:
+//   DATA0   16K of pseudo-random bytes written to VRAM $10000-$13FFF through DATA0, read back through DATA0
+//   DATA1   the same, written through DATA1
+//   ADDR    every value written to ADDR0 low and middle, each read straight back
+// Interrupts are off during the tests, so the KERNAL's cursor blink can't move VERA's address. A status line shows
+// the rounds and the errors so far, after every round. A key stops it, with the totals and the first few mismatches.
+//
+// The totals are kept at $8000 (each 32-bit, low byte first), to read over BitMagic.X16Remote while it runs:
+//   $8000 rounds, $8004 DATA0 errors, $8008 DATA1 errors, $800C ADDR errors
+// A round checks 32,768 VRAM bytes and 512 register values.
+
+void say(string text)
+{
+    jsr print
+    BM.Petscii(text);
+}
+
+BM.X16Header();
+    jmp main
+
+.const CHROUT $ffd2
+.const GETIN $ffe4
+.const PLOT $fff0
+
+.const ADDR_L $9f20
+.const ADDR_M $9f21
+.const ADDR_H $9f22
+.const DATA0 $9f23
+.const DATA1 $9f24
+.const CTRL $9f25
+
+.const SHOW 4               ; mismatches kept to show
+
+.segment ZP $22 $5d
+    .padvar ushort pp       ; print's text
+    .padvar ushort lfsr     ; the pseudo-random bytes
+    .padvar ushort left     ; bytes left in the current pass
+.endsegment
+
+.segment BSS $8000 $0100
+    .padvar uint rounds         ; $8000
+    .padvar uint errors_data0   ; $8004
+    .padvar uint errors_data1   ; $8008
+    .padvar uint errors_addr    ; $800C
+    .padvar byte port           ; 0 or 1: which data port writes
+    .padvar byte expected
+    .padvar byte got
+    .padvar byte status_row     ; where the status line goes
+    .padvar uint count          ; print_dec32's number
+    .padvar byte digit_started
+    .padvar byte offset
+    .padvar byte shown
+    .padvar byte[24] mismatch   ; SHOW of: address low, middle, high, expected, got, test
+.endsegment
+
+.proc main
+    say("\rVERA SOAK TEST: A KEY STOPS IT\r");
+    jsr print_cpu
+    say("VERA ");
+    jsr print_version
+    say("\r");
+
+    ldx #15
+.clear:
+    stz rounds, x
+    dex
+    bpl clear
+    stz shown
+
+    ; the status line goes on the line the cursor is on now
+    sec
+    jsr PLOT
+    stx status_row
+
+.next_round:
+    sei
+    stz port
+    jsr test_vram
+    lda #1
+    sta port
+    jsr test_vram
+    jsr test_addr
+    stz CTRL
+    cli
+    ldx #12
+    jsr inc32               ; rounds
+    jsr show_status
+    jsr GETIN
+    beq next_round
+
+    say("\rSTOPPED.\r");
+    lda shown
+    bne +show
+    say("NO ERRORS.\r");
+    rts
+.show:
+    say("FIRST MISMATCHES (ADDRESS EXPECTED GOT):\r");
+    ldy #0
+.each:
+    phy
+    lda mismatch+5, y
+    bne +addr_test
+    say(" VRAM $");
+    ply
+    phy
+    lda mismatch+2, y
+    jsr print_hex_digit
+    ply
+    phy
+    lda mismatch+1, y
+    jsr print_hex
+    ply
+    phy
+    lda mismatch, y
+    jsr print_hex
+    bra +values
+.addr_test:
+    say(" REG  $9F2");
+    ply
+    phy
+    lda mismatch, y
+    jsr print_hex_digit
+.values:
+    say(" $");
+    ply
+    phy
+    lda mismatch+3, y
+    jsr print_hex
+    say(" $");
+    ply
+    phy
+    lda mismatch+4, y
+    jsr print_hex
+    lda #13
+    jsr CHROUT
+    pla
+    clc
+    adc #6
+    tay
+    dec shown
+    bne each
+    rts
+.endproc
+
+; Adds one to the 32-bit total at errors_data0 + X: X = 0 DATA0, 4 DATA1, 8 ADDR, 12 rounds (at $8000).
+.proc inc32
+    cpx #12
+    bne +errors
+    ldx #0
+    inc rounds
+    bne +done
+    inc rounds+1
+    bne +done
+    inc rounds+2
+    bne +done
+    inc rounds+3
+    rts
+.errors:
+    inc errors_data0, x
+    bne +done
+    inc errors_data0+1, x
+    bne +done
+    inc errors_data0+2, x
+    bne +done
+    inc errors_data0+3, x
+.done:
+    rts
+.endproc
+
+; The status line: rounds, then the errors in each test.
+.proc show_status
+    ldx status_row
+    ldy #0
+    clc
+    jsr PLOT
+    say("ROUNDS ");
+    ldx #0
+    jsr print_total
+    say("  DATA0 ");
+    ldx #4
+    jsr print_total
+    say("  DATA1 ");
+    ldx #8
+    jsr print_total
+    say("  ADDR ");
+    ldx #12
+    jsr print_total
+    say("   ");
+    rts
+.endproc
+
+; The 32-bit total at rounds + X, in decimal.
+.proc print_total
+    lda rounds, x
+    sta count
+    lda rounds+1, x
+    sta count+1
+    lda rounds+2, x
+    sta count+2
+    lda rounds+3, x
+    sta count+3
+    jmp print_dec32
+.endproc
+
+; ---------------------------------------------------------------------------------------------------------------------
+; The tests
+
+; ADDR0 and ADDR1 = $10000, incrementing by 1, with CTRL selecting ADDR0.
+.proc start_vram
+    stz CTRL
+    stz ADDR_L
+    stz ADDR_M
+    lda #$11
+    sta ADDR_H
+    lda #1
+    sta CTRL
+    stz ADDR_L
+    stz ADDR_M
+    lda #$11
+    sta ADDR_H
+    stz CTRL
+    rts
+.endproc
+
+.proc test_vram
+    ; write 16K through DATA0 or DATA1
+    jsr start_vram
+    jsr seed
+    stz left
+    lda #$40
+    sta left+1
+    lda port
+    bne write1
+.write0:
+    jsr random
+    sta DATA0
+    jsr count_down
+    bne write0
+    bra check
+.write1:
+    jsr random
+    sta DATA1
+    jsr count_down
+    bne write1
+
+    ; read it back through DATA0
+.check:
+    jsr start_vram
+    jsr seed
+    stz left
+    lda #$40
+    sta left+1
+.read:
+    jsr random
+    sta expected
+    lda DATA0
+    sta got
+    cmp expected
+    beq +right
+    jsr vram_error
+.right:
+    jsr count_down
+    bne read
+    rts
+.endproc
+
+; Every value written to ADDR0 low and middle, each read back.
+.proc test_addr
+    stz CTRL
+    ldx #0
+.next:
+    stx ADDR_L
+    lda ADDR_L
+    sta got
+    cpx got
+    beq +low_right
+    lda #0
+    jsr addr_error
+.low_right:
+    stx ADDR_M
+    lda ADDR_M
+    sta got
+    cpx got
+    beq +mid_right
+    lda #1
+    jsr addr_error
+.mid_right:
+    inx
+    bne next
+    rts
+.endproc
+
+; A VRAM mismatch at $10000 + $4000 - left.
+.proc vram_error
+    lda port
+    bne +data1
+    ldx #0
+    bra +count
+.data1:
+    ldx #4
+.count:
+    jsr inc32
+
+    lda shown
+    cmp #SHOW
+    bcs done
+    asl
+    sta offset              ; shown * 6
+    asl
+    adc offset
+    tay
+    sec
+    lda #0
+    sbc left
+    sta mismatch, y
+    lda #$40
+    sbc left+1
+    sta mismatch+1, y
+    lda #1
+    sta mismatch+2, y
+    lda expected
+    sta mismatch+3, y
+    lda got
+    sta mismatch+4, y
+    lda #0
+    sta mismatch+5, y
+    inc shown
+.done:
+    rts
+.endproc
+
+; An ADDR0 mismatch: A is 0 for low, 1 for middle, X what was written, got what was read.
+.proc addr_error
+    pha
+    phx
+    ldx #8
+    jsr inc32
+    plx
+    lda shown
+    cmp #SHOW
+    bcs full
+    asl
+    sta offset              ; shown * 6
+    asl
+    adc offset
+    tay
+    pla
+    sta mismatch, y
+    txa
+    sta mismatch+3, y
+    lda got
+    sta mismatch+4, y
+    lda #1
+    sta mismatch+5, y
+    inc shown
+    rts
+.full:
+    pla
+    rts
+.endproc
+
+; ---------------------------------------------------------------------------------------------------------------------
+; Pseudo-random bytes: a 16-bit Galois LFSR, the same sequence from each seed.
+
+.proc seed
+    lda #$e1
+    sta lfsr
+    lda #$ac
+    sta lfsr+1
+    rts
+.endproc
+
+.proc random
+    lsr lfsr+1
+    ror lfsr
+    bcc +no_tap
+    lda lfsr+1
+    eor #$b4
+    sta lfsr+1
+.no_tap:
+    lda lfsr
+    rts
+.endproc
+
+; Counts left down: Z set at 0.
+.proc count_down
+    lda left
+    bne +low
+    dec left+1
+.low:
+    dec left
+    lda left
+    ora left+1
+    rts
+.endproc
+
+; ---------------------------------------------------------------------------------------------------------------------
+; Output
+
+.proc print
+    pla
+    sta pp
+    pla
+    sta pp+1
+.next:
+    inc pp
+    bne +ok
+    inc pp+1
+.ok:
+    lda (pp)
+    beq done
+    jsr CHROUT
+    bra next
+.done:
+    lda pp+1
+    pha
+    lda pp
+    pha
+    rts
+.endproc
+
+.proc print_hex
+    pha
+    lsr
+    lsr
+    lsr
+    lsr
+    jsr print_hex_digit
+    pla
+    jmp print_hex_digit
+.endproc
+
+.proc print_hex_digit
+    and #$0f
+    cmp #10
+    bcc +number
+    adc #6
+.number:
+    adc #$30
+    jmp CHROUT
+.endproc
+
+; A in decimal.
+.proc print_dec8
+    sta count
+    stz count+1
+    stz count+2
+    stz count+3
+    jmp print_dec32
+.endproc
+
+; count (32-bit) in decimal, with no leading zeros.
+.proc print_dec32
+    stz digit_started
+    ldx #0
+.next_power:
+    ldy #0
+.subtract:
+    sec
+    lda count
+    sbc powers, x
+    pha
+    lda count+1
+    sbc powers+1, x
+    pha
+    lda count+2
+    sbc powers+2, x
+    pha
+    lda count+3
+    sbc powers+3, x
+    bcc +done_digit
+    sta count+3
+    pla
+    sta count+2
+    pla
+    sta count+1
+    pla
+    sta count
+    iny
+    bra subtract
+.done_digit:
+    pla
+    pla
+    pla
+    tya
+    bne +show
+    lda digit_started
+    bne +show
+    cpx #36
+    bne +skip
+.show:
+    tya
+    ora #$30
+    phx
+    jsr CHROUT
+    plx
+    lda #1
+    sta digit_started
+.skip:
+    inx
+    inx
+    inx
+    inx
+    cpx #40
+    bne next_power
+    rts
+.powers:
+    .byte $00, $ca, $9a, $3b    ; 1,000,000,000
+    .byte $00, $e1, $f5, $05    ; 100,000,000
+    .byte $80, $96, $98, $00    ; 10,000,000
+    .byte $40, $42, $0f, $00    ; 1,000,000
+    .byte $a0, $86, $01, $00    ; 100,000
+    .byte $10, $27, $00, $00    ; 10,000
+    .byte $e8, $03, $00, $00    ; 1,000
+    .byte $64, $00, $00, $00    ; 100
+    .byte $0a, $00, $00, $00    ; 10
+    .byte $01, $00, $00, $00    ; 1
+.endproc
+
+; 65C816 or 65C02: XBA swaps the 65C816's accumulator bytes, and is a one byte NOP on a 65C02.
+.proc print_cpu
+    say("CPU ");
+    lda #1
+    .code $eb               ; xba: B = 1
+    lda #0
+    .code $eb               ; xba: A = 1 on a 65C816, still 0 on a 65C02
+    cmp #1
+    bne +c02
+    say("65C816 (EMULATION MODE)\r");
+    rts
+.c02:
+    say("65C02\r");
+    rts
+.endproc
+
+; VERA's version, read with DCSEL 63. Leaves CTRL as it was.
+.proc print_version
+    lda CTRL
+    pha
+    lda #%01111110
+    sta CTRL
+    lda $9f29
+    cmp #$56                ; V
+    bne unknown
+    lda $9f2a
+    ldx $9f2b
+    ldy $9f2c
+    sta count
+    pla
+    sta CTRL
+    phy
+    phx
+    lda count
+    jsr print_dec8
+    lda #$2e
+    jsr CHROUT
+    pla
+    jsr print_dec8
+    lda #$2e
+    jsr CHROUT
+    pla
+    jmp print_dec8
+.unknown:
+    pla
+    sta CTRL
+    say("OF UNKNOWN VERSION");
+    rts
+.endproc

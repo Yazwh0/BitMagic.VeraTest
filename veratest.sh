@@ -18,15 +18,25 @@
 #                   VERA being tested fixes it.
 # Results go in the test folder: frame.png (the RTL), reference.png (the emulator), diff.png (differences in magenta).
 #
-# X16D and X16E come from BITMAGIC (../BitMagic next to this repo), or set X16D and X16E. Windows builds are fine
-# from WSL.
+# BitMagic (X16D, X16E and the X16Emulator.cs they were built from) comes from tools/bitmagic, which ./setup.sh
+# fills from BitMagic's GitHub releases. Without it, from a BitMagic source tree in BITMAGIC (../BitMagic next to this
+# repo). Or set X16D, X16E and X16EMULATOR_CS. Windows builds are fine from WSL.
 set -e
 cd "$(dirname "$0")"
 ROOT=$(pwd)
-BITMAGIC=${BITMAGIC:-$(realpath ../BitMagic)}
-X16D=${X16D:-$BITMAGIC/BitMagic.X16Debugger/X16D/bin/Debug/net10.0/X16D.exe}
-X16E=${X16E:-$BITMAGIC/BitMagic.X16Emulator/X16E/bin/Release/net10.0/X16E.exe}
-export BITMAGIC
+if [ -f tools/bitmagic/X16Emulator.cs ]; then
+    exe=
+    [ -f tools/bitmagic/debugger/X16D.exe ] && exe=.exe
+    X16D=${X16D:-$ROOT/tools/bitmagic/debugger/X16D$exe}
+    X16E=${X16E:-$ROOT/tools/bitmagic/emulator/X16E$exe}
+    X16EMULATOR_CS=${X16EMULATOR_CS:-$ROOT/tools/bitmagic/X16Emulator.cs}
+else
+    BITMAGIC=${BITMAGIC:-$(realpath ../BitMagic)}
+    X16D=${X16D:-$BITMAGIC/BitMagic.X16Debugger/X16D/bin/Debug/net10.0/X16D.exe}
+    X16E=${X16E:-$BITMAGIC/BitMagic.X16Emulator/X16E/bin/Release/net10.0/X16E.exe}
+    X16EMULATOR_CS=${X16EMULATOR_CS:-$BITMAGIC/BitMagic.X16Emulator/BitMagic.X16Emulator/X16Emulator.cs}
+fi
+export X16EMULATOR_CS
 
 # Windows programs run from WSL need Windows paths
 path_for() { case "$1" in *.exe) wslpath -w "$2" ;; *) echo "$2" ;; esac; }
@@ -66,7 +76,7 @@ for t in "$@"; do
             echo "ERROR  $name: no test.txt, so the app needs a second STP, see $t/emulator.log"; failed=$((failed+1)); continue
         fi
         python3 sim/bench/trace.py "$t/start.x16snap" "$t/end.x16snap" \
-            "$BITMAGIC/BitMagic.X16Emulator/BitMagic.X16Emulator/X16Emulator.cs" "$script" >> "$log" 2>&1 \
+            "$X16EMULATOR_CS" "$script" >> "$log" 2>&1 \
             || { echo "ERROR  $name: couldn't get the accesses, see $log"; failed=$((failed+1)); continue; }
     fi
 

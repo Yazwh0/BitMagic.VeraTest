@@ -4,13 +4,20 @@
 #   sim/bench/bus.sh <snapshot.x16snap> <script> [<script>...]
 #
 # Starts VERA, from the vera submodule, in the state of a BitMagic snapshot, then runs the scripts. Needs the
-# X16Emulator.cs the snapshot's emulator was built from (BITMAGIC, default ../BitMagic next to this repo) and
+# X16Emulator.cs the snapshot's emulator was built from (./setup.sh gets it, or set X16EMULATOR_CS, or BITMAGIC) and
 # Yosys's ice40/cells_sim.v (found with yosys-config, or set YOSYS_CELLS).
 set -e
 cd "$(dirname "$0")"
 VERA=../../vera/fpga/source
 MODELS=../models
-BITMAGIC=${BITMAGIC:-../../../BitMagic}
+# the X16Emulator.cs the snapshot's emulator was built from: from ./setup.sh's tools/bitmagic, or a BitMagic source tree
+if [ -z "$X16EMULATOR_CS" ]; then
+    if [ -f ../../tools/bitmagic/X16Emulator.cs ]; then
+        X16EMULATOR_CS=../../tools/bitmagic/X16Emulator.cs
+    else
+        X16EMULATOR_CS=${BITMAGIC:-../../../BitMagic}/BitMagic.X16Emulator/BitMagic.X16Emulator/X16Emulator.cs
+    fi
+fi
 
 if [ -z "$YOSYS_CELLS" ]; then
     YOSYS_CELLS="$(yosys-config --datdir 2>/dev/null)/ice40/cells_sim.v"
@@ -35,5 +42,5 @@ fi
 SNAP=$1
 shift
 STATE=obj_bus/state
-python3 snapshot.py "$SNAP" "$BITMAGIC/BitMagic.X16Emulator/BitMagic.X16Emulator/X16Emulator.cs" $STATE
+python3 snapshot.py "$SNAP" "$X16EMULATOR_CS" $STATE
 obj_bus/Vtb_bus $STATE/restore.txt "$@"

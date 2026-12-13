@@ -1,0 +1,5 @@
+{
+  "source": "verasoak.bmasm",
+  "outputFolder": "app",
+  "compileOptions": { "binFolder": "bin", "rebuild": true }
+}

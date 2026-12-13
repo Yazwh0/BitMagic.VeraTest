@@ -27,13 +27,22 @@ It runs on Linux, or WSL on Windows.
   and Python 3.
 - Yosys's `ice40/cells_sim.v`, for the iCE40 DSP model. It's found with `yosys-config`, or set `YOSYS_CELLS`.
   [OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build) has it.
-- [BitMagic](https://github.com/Yazwh0/BitMagic): X16D builds the test programs and X16E runs them (it needs
-  `--snapshot-on-stp`). They're looked for in a BitMagic checkout next to this one, or set `BITMAGIC`, or `X16D` and
-  `X16E`. On WSL the Windows builds are fine.
+- [BitMagic](https://github.com/Yazwh0/BitMagic): X16D builds the test programs and X16E runs them. `./setup.sh` gets
+  them from BitMagic's GitHub releases. They need the .NET 10 runtime; on WSL, `./setup.sh --windows` gets the Windows
+  build instead, which uses Windows' .NET.
 
 ```
 git clone --recurse-submodules https://github.com/Yazwh0/BitMagic.VeraTest
+cd BitMagic.VeraTest
+./setup.sh            # or ./setup.sh --windows on WSL
 ```
+
+`setup.sh` puts BitMagic's debugger and emulator in `tools/bitmagic`, from the development build by default (or give a
+release tag), with the `X16Emulator.cs` that build was made from: the test bench reads the emulator's saved state with
+it. It also gets an X16 ROM, if X16E hasn't one already (in `BITMAGIC_ROM`, or the user's BitMagic folder).
+
+Building BitMagic yourself works too: without `tools/bitmagic`, the scripts look for a BitMagic source tree next to this
+one (or in `BITMAGIC`), or set `X16D`, `X16E` and `X16EMULATOR_CS`.
 
 ## Running tests
 
@@ -167,6 +176,10 @@ It prints the CPU, VERA's version, the errors in each test and the first few mis
 VERA build whose write data hold margin was too small (see `synth`), where builds of the same source with more margin
 were fine.
 
+`hardware/verasoak` runs the same tests as `verabus` in a loop until a key is pressed, for a long run: does a VERA build
+stay right for hours? A status line shows the rounds and the errors so far. The totals are also kept at `$8000` (32-bit
+each: rounds, then DATA0, DATA1 and ADDR errors), to read over BitMagic.X16Remote while it runs.
+
 ## Switching between bitstreams
 
 VERA's flash can hold four bitstreams. With a VERA that supports it ([Yazwh0/vera-module
@@ -216,3 +229,10 @@ or the MCP's `set_vera_jp1`, and the flash is saved to `test/out/flash.bin` at t
 
 `snapshot.py` reads the emulator's state using the `CpuState` struct in BitMagic's `X16Emulator.cs`, so it needs the
 BitMagic source the emulator was built from. Snapshots aren't meant to be kept.
+
+## Licence
+
+GPL-3.0, the same as BitMagic: see `LICENSE`. The RAM models in `sim/models` (`palette_ram.v`, `sprite_ram.v`,
+`audio_attr_ram.v`) are from X16Community/vera-module and stay under its MIT licence, in
+`sim/models/LICENSE-vera-module`. `vera` is vera-module itself, under its own licence.
+

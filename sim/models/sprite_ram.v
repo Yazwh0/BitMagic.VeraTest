@@ -1,3 +1,6 @@
+// From X16Community/vera-module (fpga/source/sim), with an rst_i port added for simulation.
+// Copyright (c) 2022 Frank van den Hoef, MIT licence: see LICENSE-vera-module in this folder.
+
 //`default_nettype none
 
 module sprite_ram(

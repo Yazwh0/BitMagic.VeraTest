@@ -19,3 +19,5 @@ hardware/*/app/
 hardware/*/bin/
 hardware/veraflash/test/out/
 hardware/veraflash/test/sd/
+# BitMagic from ./setup.sh
+tools/bitmagic/
