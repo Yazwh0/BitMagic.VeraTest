@@ -179,7 +179,8 @@ with JP1 closed:
 | R | Restart VERA from an image |
 
 Every erase and write goes through one check that refuses anything outside what the job may change, and everything
-written is read back. `VERA0.BIN` is `synth\synth.ps1` run with `vera` at boot-image-select. Install is the step that
+written is read back. `VERA0.BIN` is `synth\synth.ps1` run with `vera` at boot-image-select-101: boot-image-select reporting itself as
+VERA 48.0.101, so the tool's heading (and BASIC's `HELP`) shows which VERA is running. Install is the step that
 matters: between erasing the first 4K and writing the header, VERA wouldn't start, so don't reset until it says done
 (if something goes wrong, leave JP1 closed and run it again).
 

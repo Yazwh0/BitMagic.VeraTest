@@ -84,6 +84,8 @@ BM.X16Header();
     .padvar byte saved_spi
     .padvar byte spi_active
     .padvar byte tmp
+    .padvar byte dec_div
+    .padvar byte dec_started
     .padvar ushort waitcount
     .padvar byte[3] flash_id_bytes
     .padvar byte[16] filename
@@ -108,7 +110,9 @@ BM.X16Header();
     lda saved_bank
     sta RAM_BANK
 
-    say("\rVERA FLASH\r\r");
+    say("\rVERA FLASH, RUNNING ON VERA ");
+    jsr print_version
+    say("\r\r");
     say("S  STATUS\r");
     say("B  BACK UP $000000-$01FFFF TO VERABAK.BIN\r");
     say("1  WRITE VERA1.BIN TO IMAGE 1 ($040000)\r");
@@ -238,6 +242,74 @@ BM.X16Header();
     jsr print_hex
     lda addr
     jmp print_hex
+.endproc
+
+; VERA's version, as major.minor.build, read with DCSEL 63. Leaves CTRL as it was.
+.proc print_version
+    lda VERA_CTRL
+    pha
+    lda #%01111110
+    sta VERA_CTRL
+    lda $9f29
+    cmp #$56                ; V
+    bne unknown
+    lda $9f2a
+    ldx $9f2b
+    ldy $9f2c
+    pla
+    sta VERA_CTRL
+    phy
+    phx
+    jsr print_dec
+    lda #$2e
+    jsr chrout
+    pla
+    jsr print_dec
+    lda #$2e
+    jsr chrout
+    pla
+    jmp print_dec
+.unknown:
+    pla
+    sta VERA_CTRL
+    say("OF UNKNOWN VERSION");
+    rts
+.endproc
+
+; A in decimal, with no leading zeros
+.proc print_dec
+    stz dec_started
+    ldy #100
+    jsr digit
+    ldy #10
+    jsr digit
+    ora #$30
+    jmp chrout
+; prints A / Y, unless it's a leading zero, and leaves A mod Y
+.digit:
+    sty dec_div
+    ldx #0
+.subtract:
+    cmp dec_div
+    bcc divided
+    sbc dec_div
+    inx
+    bra subtract
+.divided:
+    pha
+    txa
+    bne show
+    lda dec_started
+    beq skip
+.show:
+    txa
+    ora #$30
+    jsr chrout
+    lda #1
+    sta dec_started
+.skip:
+    pla
+    rts
 .endproc
 
 .proc print_image
@@ -1155,6 +1227,8 @@ BM.X16Header();
     jsr CINT
     say("VERA RESTARTED FROM IMAGE ");
     jsr print_image
+    say(": VERA ");
+    jsr print_version
     lda #13
     jmp chrout
 .endproc
