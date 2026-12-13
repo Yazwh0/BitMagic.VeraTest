@@ -1,0 +1,59 @@
+<#
+Builds VERA from the vera submodule with Lattice Radiant, on a copy so the submodule isn't touched, and summarises
+the result.
+
+    synth\synth.ps1 [-BusTiming] [-Radiant C:\lscc\radiant\2026.1.1] [-Out <folder>] [-Python <python.exe>]
+
+-BusTiming builds with bus-timing.ldc in place of VERA's own timing constraints, so the capture of the CPU bus is
+timed too (for analysis; the bitstream is otherwise the same design). Needs Radiant and its licence
+(LATTICE_LICENSE_FILE, or the one Radiant's installer set up). The bitstream is <Out>\fpga\impl\vera_module_impl.bin.
+
+The device is about 95% full, so place and route doesn't always give the same result: margins move by a nanosecond or
+two between runs of the same design, and now and then a connection is left unrouted. A build that fails to route is
+tried again, up to -Attempts times.
+#>
+param(
+    [switch]$BusTiming,
+    [string]$Radiant,
+    [string]$Out = (Join-Path $env:TEMP "veratest-synth"),
+    [string]$Python,
+    [int]$Attempts = 3
+)
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+
+if (-not $Radiant) {
+    $Radiant = Get-ChildItem C:\lscc\radiant -Directory -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -Last 1 -ExpandProperty FullName
+}
+$radiantc = Join-Path $Radiant 'bin\nt64\radiantc.exe'
+if (-not $Radiant -or -not (Test-Path $radiantc)) { throw "Can't find Radiant: install it, or give -Radiant <its folder>" }
+
+if (Test-Path $Out) { Remove-Item -Recurse -Force $Out }
+New-Item -ItemType Directory -Force $Out | Out-Null
+Copy-Item -Recurse (Join-Path $root 'vera\fpga') $Out
+$fpga = Join-Path $Out 'fpga'
+Remove-Item -Recurse -Force (Join-Path $fpga 'impl') -ErrorAction SilentlyContinue
+Copy-Item (Join-Path $PSScriptRoot 'build.tcl') $fpga
+if ($BusTiming) { Copy-Item (Join-Path $PSScriptRoot 'bus-timing.ldc') (Join-Path $fpga 'source\vera_module.ldc') -Force }
+
+$vera = (git -C (Join-Path $root 'vera') log -1 --format='%h %s')
+Write-Host "Building VERA $vera with $Radiant$(if ($BusTiming) { ', with the bus timing constraints' })"
+$impl = Join-Path $fpga 'impl'
+$log = Join-Path $fpga 'build.log'
+for ($attempt = 1; $attempt -le $Attempts; $attempt++) {
+    Remove-Item -Recurse -Force $impl -ErrorAction SilentlyContinue
+    Start-Process -FilePath $radiantc -ArgumentList 'build.tcl' -WorkingDirectory $fpga -RedirectStandardOutput $log -Wait -WindowStyle Hidden
+    if (Test-Path (Join-Path $impl 'vera_module_impl.bin')) { break }
+    if (-not (Select-String -Path $log -Pattern 'unrouted' -Quiet) -or $attempt -eq $Attempts) { throw "The build failed, see $log" }
+    Write-Host "Place and route left a connection unrouted, trying again ($($attempt + 1) of $Attempts)"
+}
+# a real Python: not the Microsoft Store placeholder; OSS CAD Suite comes with one, and WSL will do
+if (-not $Python) {
+    $Python = @('py', 'python3', 'python') | ForEach-Object { Get-Command $_ -ErrorAction SilentlyContinue } |
+        Where-Object { $_.Source -notlike '*\WindowsApps\*' } | Select-Object -First 1 -ExpandProperty Source
+}
+if (-not $Python -and (Test-Path 'C:\oss-cad-suite\lib\python3.exe')) { $Python = 'C:\oss-cad-suite\lib\python3.exe' }
+$summary = Join-Path $PSScriptRoot 'summary.py'
+if ($Python) { & $Python $summary $impl }
+else { wsl -e python3 (wsl -e wslpath -a ($summary -replace '\\', '/')) (wsl -e wslpath -a ($impl -replace '\\', '/')) }
+Write-Host "Bitstream: $impl\vera_module_impl.bin"

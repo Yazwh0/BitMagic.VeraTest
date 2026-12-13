@@ -1,0 +1,2 @@
+steep 4bpp lines from FX line draw go straight down, or two pixels at a time going left
+Fix: Yazwh0/vera-module fix-4bpp-line, X16Community/vera-module#39

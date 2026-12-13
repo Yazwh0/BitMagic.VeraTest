@@ -1,0 +1,15 @@
+# made by the tests
+tests/*/app/
+tests/*/bin/
+tests/*/*.log
+tests/*/*.x16snap
+tests/*/trace.txt
+tests/*/*.ppm
+tests/*/*.png
+# made by the bench
+sim/bench/obj_bus/
+sim/bench/sb_mac16.v
+__pycache__/
+# hardware test builds
+hardware/*.PRG
+hardware/*.o

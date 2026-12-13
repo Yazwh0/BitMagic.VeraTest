@@ -1,0 +1,3 @@
+[submodule "vera"]
+	path = vera
+	url = https://github.com/X16Community/vera-module.git

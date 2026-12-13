@@ -1,0 +1,120 @@
+import BM="bm.bmasm";
+
+// FX line draw in 4-bit mode, on a 320x240 4bpp bitmap. 16 lines of 50 pixels with a slope of 0.4: every octant
+// (long axis x or y, each axis going either way), each once from an even pixel and once from an odd one.
+//
+// Long axis x: ADDR1 has a nibble increment (x), and ADDR0's increment of 160 steps a row (y) when x overflows.
+// Long axis y: ADDR1 steps 160 (y), and ADDR0's nibble increment steps x. VERA up to R48 didn't move ADDR1's nibble
+// for that, so these lines came out wrong.
+//
+//    0: shallow, right, down, from (14, 20)
+//    1: shallow, right, down, from (95, 20)
+//    2: shallow, right, up, from (174, 40)
+//    3: shallow, right, up, from (255, 40)
+//    4: shallow, left, down, from (64, 80)
+//    5: shallow, left, down, from (145, 80)
+//    6: shallow, left, up, from (224, 100)
+//    7: shallow, left, up, from (305, 100)
+//    8: steep, right, down, from (30, 125)
+//    9: steep, right, down, from (111, 125)
+//   10: steep, right, up, from (190, 175)
+//   11: steep, right, up, from (271, 175)
+//   12: steep, left, down, from (50, 185)
+//   13: steep, left, down, from (131, 185)
+//   14: steep, left, up, from (210, 235)
+//   15: steep, left, up, from (291, 235)
+//
+// The first STP is the RTL's starting state; the second STP's screen is the reference. The emulator runs with
+// --fxfixed (emulator.args), which draws every line properly; without it, it copies the old hardware.
+
+BM.X16Header();
+
+    sei                 ; keep the KERNAL's interrupt handler away from VERA
+
+    stz $9F25           ; DCSEL 0, ADDRSEL 0
+    lda #$40            ; 2x scale, 320x240
+    sta $9F2A
+    sta $9F2B
+    lda #$11            ; VGA, layer 0 only
+    sta $9F29
+    lda #$06            ; layer 0: bitmap, 4bpp
+    sta $9F2D
+    stz $9F2F           ; bitmap at $00000, 320 wide
+
+    ; clear the bitmap, 150 pages of 256 bytes
+    stz $9F20
+    stz $9F21
+    lda #$10            ; increment 1
+    sta $9F22
+    lda #0
+    ldy #150
+.page:
+    ldx #0
+.byte:
+    sta $9F23
+    dex
+    bne byte
+    dey
+    bne page
+
+    lda #$04            ; DCSEL 2: FX_CTRL, line draw (address mode 1) in 4-bit mode
+    sta $9F25
+    lda #$05
+    sta $9F29
+    stz $9F25
+
+    stp                 ; starting state
+
+    ldy #0
+.line:
+    stz $9F25           ; ADDRSEL 0: ADDR0's increment is the short axis step
+    lda line_addr0_h,y
+    sta $9F22
+    lda #$01            ; ADDRSEL 1: the start, and the long axis step
+    sta $9F25
+    lda line_addr_l,y
+    sta $9F20
+    lda line_addr_m,y
+    sta $9F21
+    lda line_addr1_h,y
+    sta $9F22
+    lda #$06            ; DCSEL 3: X_INCR, 0.4 = $00CD (6.9 fixed point). Written last, as it resets the position
+    sta $9F25
+    lda #$CD
+    sta $9F29
+    stz $9F2A
+    jsr draw
+    iny
+    cpy #16
+    bne line
+
+    lda #$04            ; FX_CTRL back to normal
+    sta $9F25
+    stz $9F29
+    stz $9F25
+
+    stp                 ; reference
+    rts
+
+.draw:                  ; 50 pixels of colour 1 through DATA1
+    lda #$11
+    ldx #50
+.pixel:
+    sta $9F24
+    dex
+    bne pixel
+    rts
+
+; start address and ADDR1_H (long axis step and start nibble), and ADDR0_H (short axis step), for each line
+.line_addr_l:
+    .byte $87,$AF,$57,$7F,$20,$48,$F0,$18
+    .byte $2F,$57,$BF,$E7,$B9,$E1,$49,$71
+.line_addr_m:
+    .byte $0C,$0C,$19,$19,$32,$32,$3E,$3F
+    .byte $4E,$4E,$6D,$6D,$73,$73,$93,$93
+.line_addr1_h:
+    .byte $04,$06,$04,$06,$0C,$0E,$0C,$0E
+    .byte $D0,$D2,$D8,$DA,$D0,$D2,$D8,$DA
+.line_addr0_h:
+    .byte $D0,$D0,$D8,$D8,$D0,$D0,$D8,$D8
+    .byte $04,$04,$04,$04,$0C,$0C,$0C,$0C

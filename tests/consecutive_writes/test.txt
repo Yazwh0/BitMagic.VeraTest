@@ -1,0 +1,96 @@
+# 16-bit stores and loads from a 65C816: the low byte is at the address and the high byte at the next one, on the very next
+# cycle. A 16-bit sta abs is 5 cycles: 3 to fetch it, then the two writes. Everything is read back with 65C02 timing.
+# Start from a state with FX off: the test app stops at the KERNAL's text screen.
+
+# ADDR0 = $10000 and ADDR1 = $10100, both incrementing by 1
+gap 3
+w 9F25 00
+w 9F20 00
+w 9F21 00
+w 9F22 11
+w 9F25 01
+w 9F20 00
+w 9F21 01
+w 9F22 11
+w 9F25 00
+
+print A: sta $9F23 (16-bit) four times: DATA0 then DATA1
+gap 3
+w 9F23 A1
+gap 0
+w 9F24 B1
+gap 3
+w 9F23 A2
+gap 0
+w 9F24 B2
+gap 3
+w 9F23 A3
+gap 0
+w 9F24 B3
+gap 3
+w 9F23 A4
+gap 0
+w 9F24 B4
+
+print B: sta $9F20 (16-bit): ADDR0 low and middle = $0123
+gap 3
+w 9F22 11
+w 9F20 23
+gap 0
+w 9F21 01
+
+print C: sta $9F22 (16-bit): ADDR0 high (increment 1, ADDR0 = $10123) then DATA0 = C1
+gap 3
+w 9F22 11
+gap 0
+w 9F23 C1
+
+print read back
+gap 3
+w 9F25 00
+w 9F20 00
+w 9F21 00
+w 9F22 11
+r 9F23 A1
+r 9F23 A2
+r 9F23 A3
+r 9F23 A4
+w 9F20 00
+w 9F21 01
+w 9F22 11
+r 9F23 B1
+r 9F23 B2
+r 9F23 B3
+r 9F23 B4
+w 9F20 23
+w 9F21 01
+w 9F22 11
+r 9F23 C1
+
+print D: lda $9F23 (16-bit) four times: DATA0 then DATA1 on back to back cycles
+gap 3
+w 9F25 01
+w 9F20 00
+w 9F21 01
+w 9F22 11
+w 9F25 00
+w 9F20 00
+w 9F21 00
+w 9F22 11
+r 9F23 A1
+gap 0
+r 9F24 B1
+gap 3
+r 9F23 A2
+gap 0
+r 9F24 B2
+gap 3
+r 9F23 A3
+gap 0
+r 9F24 B3
+gap 3
+r 9F23 A4
+gap 0
+r 9F24 B4
+
+frame frame.ppm

@@ -1,0 +1,2 @@
+1bpp bitmap layers ignore the palette offset in H-Scroll (11:8)
+Fix: Yazwh0/vera-module fix-1bpp-bitmap-palette, X16Community/vera-module#40

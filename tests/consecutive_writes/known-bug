@@ -1,0 +1,2 @@
+back to back accesses (65c816 16-bit loads and stores) are handled with the second access's register
+Fix: Yazwh0/vera-module fix-consecutive-writes, X16Community/vera-module#41

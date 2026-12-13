@@ -1,0 +1,12 @@
+import BM="bm.bmasm";
+
+// Just the KERNAL's text screen: the starting state for test.txt, which makes 16-bit loads and stores the way a
+// 65C816 does and checks them. test.txt doesn't touch anything on screen, so the frame at the end should still match
+// the emulator's.
+
+BM.X16Header();
+
+    sei
+    stp                 ; starting state
+    stp                 ; reference
+    rts
