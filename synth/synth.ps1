@@ -2,11 +2,16 @@
 Builds VERA from the vera submodule with Lattice Radiant, on a copy so the submodule isn't touched, and summarises
 the result.
 
-    synth\synth.ps1 [-BusTiming] [-Radiant C:\lscc\radiant\2026.1.1] [-Out <folder>] [-Python <python.exe>]
+    synth\synth.ps1 [-BusTiming] [-Seed <n>] [-Radiant C:\lscc\radiant\2026.1.1] [-Out <folder>] [-Python <python.exe>]
 
--BusTiming builds with bus-timing.ldc in place of VERA's own timing constraints, so the capture of the CPU bus is
-timed too (for analysis; the bitstream is otherwise the same design). Needs Radiant and its licence
-(LATTICE_LICENSE_FILE, or the one Radiant's installer set up). The bitstream is <Out>\fpga\impl\vera_module_impl.bin.
+Every build also has its capture of the CPU bus timed as placed, with bus-timing.ldc (the W65C816S's timing at
+VERA's pins), as VERA's own constraints leave it untimed. A write data hold margin under 4 ns is flagged: a 65C816 may
+write the wrong data with that build. -Seed <n> places it differently (Radiant's placement start point, 1 by default),
+to get a better one. -BusTiming builds with bus-timing.ldc in place of VERA's own constraints, so Radiant places with
+the bus timed (the bitstream is otherwise the same design).
+
+Needs Radiant and its licence (LATTICE_LICENSE_FILE, or the one Radiant's installer set up). The bitstream is
+<Out>\fpga\impl\vera_module_impl.bin.
 
 The device is about 95% full, so place and route doesn't always give the same result: margins move by a nanosecond or
 two between runs of the same design, and now and then a connection is left unrouted. A build that fails to route is
@@ -14,6 +19,7 @@ tried again, up to -Attempts times.
 #>
 param(
     [switch]$BusTiming,
+    [int]$Seed = 0,
     [string]$Radiant,
     [string]$Out = (Join-Path $env:TEMP "veratest-synth"),
     [string]$Python,
@@ -34,10 +40,16 @@ Copy-Item -Recurse (Join-Path $root 'vera\fpga') $Out
 $fpga = Join-Path $Out 'fpga'
 Remove-Item -Recurse -Force (Join-Path $fpga 'impl') -ErrorAction SilentlyContinue
 Copy-Item (Join-Path $PSScriptRoot 'build.tcl') $fpga
+Copy-Item (Join-Path $PSScriptRoot 'bus-timing.ldc') $fpga
 if ($BusTiming) { Copy-Item (Join-Path $PSScriptRoot 'bus-timing.ldc') (Join-Path $fpga 'source\vera_module.ldc') -Force }
+# another placement: Radiant's placement start point ("cost table"), 1 in VERA's own settings
+if ($Seed -gt 0) {
+    $sty = Join-Path $fpga 'vera_module1.sty'
+    (Get-Content $sty -Raw) -replace '(name="PROP_PAR_PlcStCostTblParDes" value=")\d+', "`${1}$Seed" | Set-Content $sty -NoNewline
+}
 
 $vera = (git -C (Join-Path $root 'vera') log -1 --format='%h %s')
-Write-Host "Building VERA $vera with $Radiant$(if ($BusTiming) { ', with the bus timing constraints' })"
+Write-Host "Building VERA $vera with $Radiant$(if ($BusTiming) { ', with the bus timing constraints' })$(if ($Seed -gt 0) { ", placement seed $Seed" })"
 $impl = Join-Path $fpga 'impl'
 $log = Join-Path $fpga 'build.log'
 for ($attempt = 1; $attempt -le $Attempts; $attempt++) {
