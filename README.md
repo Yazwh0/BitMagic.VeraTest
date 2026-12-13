@@ -132,7 +132,8 @@ rather than one.
 ## On real hardware
 
 `hardware/vera816.s` is a test for a real X16 with a 65C816: 16-bit loads and stores across pairs of VERA registers,
-read back. Build it with cc65:
+read back, 250 rounds of 256 for each test (`--asm-define ROUNDS=n` changes it). It prints the CPU, VERA's version and
+the errors out of the bytes checked. Build it with cc65:
 
 ```
 cl65 -t cx16 -C cx16-asm.cfg -u __EXEHDR__ -o VERA816.PRG hardware/vera816.s
@@ -160,6 +161,12 @@ q
 
 Keep each `vm` read to 512 bytes or less ([X16Remote#1](https://github.com/Yazwh0/BitMagic.X16Remote/issues/1)).
 
+`hardware/verabus` checks ordinary 8-bit accesses, on a 65C02 or a 65C816: 16K of pseudo-random bytes written to VRAM
+through DATA0 and through DATA1 and read back, and every value written to ADDR0 low and middle and read back, 8 rounds.
+It prints the CPU, VERA's version, the errors in each test and the first few mismatches. On a 65C816 it found a
+VERA build whose write data hold margin was too small (see `synth`), where builds of the same source with more margin
+were fine.
+
 ## Switching between bitstreams
 
 VERA's flash can hold four bitstreams. With a VERA that supports it ([Yazwh0/vera-module
@@ -168,21 +175,28 @@ boot-image-select](https://github.com/Yazwh0/vera-module/tree/boot-image-select)
 X16 without touching the VERA it starts with.
 
 `hardware/veraflash` is a BitMagic program that runs on the X16 and writes the flash through VERA's SPI registers,
-with JP1 closed:
+with JP1 closed. The flash is laid out as a boot table at `$000000` (where each image starts; power on and reset load
+image 0), then images 0 to 3 at `$020000`, `$040000`, `$060000` and `$080000`, 128K each so writing one never erases
+another.
 
 | Key | |
 |---|---|
 | S | What's in the flash |
-| B | Back up `$000000-$01FFFF` (the VERA it ships with) to `VERABAK.BIN` |
-| I | Install, once: `VERA0.BIN` as image 0 at `$020000`, then the header at `$000000` |
-| 1, 2, 3 | Write `VERA1.BIN` to `VERA3.BIN` to images 1 to 3 (`$040000`, `$060000`, `$080000`) |
+| B | Back up `$000000-$01FFFF` (the VERA it ships with) to `VERABAK.BIN`, and offer to save it as `VERA0.BIN` |
+| 0, 1, 2, 3 | Write `VERA0.BIN` to `VERA3.BIN` to that image |
+| I | Install the boot table, once, so VERA starts from image 0 |
 | R | Restart VERA from an image |
 
+Each file is checked before it's written: the size, and the bitstream's own checksum (a CRC-16 the FPGA checks as it
+loads). `I` won't write the boot table unless image 0 holds a whole bitstream, read back and checked the same way.
 Every erase and write goes through one check that refuses anything outside what the job may change, and everything
-written is read back. `VERA0.BIN` is `synth\synth.ps1` run with `vera` at boot-image-select-101: boot-image-select reporting itself as
-VERA 48.0.101, so the tool's heading (and BASIC's `HELP`) shows which VERA is running. Install is the step that
-matters: between erasing the first 4K and writing the header, VERA wouldn't start, so don't reset until it says done
-(if something goes wrong, leave JP1 closed and run it again).
+written is read back.
+
+To start: `B` (saving `VERA0.BIN` too), `0`, then `I`, and reset: VERA starts as before, now from image 0. Then write a
+VERA with the switch (eg `synth\synth.ps1` with `vera` at boot-image-select) to image 0 so the others can be reached,
+and test builds to images 1 to 3. Writing the boot table, and writing image 0 once the boot table is there, are the
+steps where VERA wouldn't start if the X16 were reset part way, so don't reset until the tool says done (if something
+goes wrong, leave JP1 closed and try again).
 
 BitMagic's emulator has VERA's flash, so the whole thing can be tried there first: `hardware/veraflash/test` starts
 from a flash as shipped (put the bitstreams in `test/sd` and `test/out/shipped.bin`), JP1 is in the Variables view

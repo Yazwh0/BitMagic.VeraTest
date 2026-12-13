@@ -4,11 +4,14 @@ import BM="bm.bmasm";
 //
 // VERA's flash (a W25Q16, 2MB) is laid out as:
 //
-//   $000000  the header: where each image starts, and that image 0 loads at power on and reset
-//   $020000  image 0, the VERA that starts. Written once, with the header, by I
-//   $040000  image 1  \
-//   $060000  image 2   > written from VERA1.BIN to VERA3.BIN, as often as you like
-//   $080000  image 3  /
+//   $000000  the boot table: where each image starts. Power on and reset load image 0. Written once, by I
+//   $020000  image 0, the VERA that starts  \
+//   $040000  image 1                         \  written from VERA0.BIN to VERA3.BIN, by 0 to 3
+//   $060000  image 2                         /
+//   $080000  image 3                        /
+//
+// The FPGA only fixes where the boot table is: power on reads from $000000, and a reload of image n from
+// $000020 + 32n. Each entry jumps to its image; the 128K per image is ours, so writing one never erases another.
 //
 // Writing $80 to $83 to CTRL ($9F25) reloads VERA from image 0 to 3, with a VERA that supports it (image 0 here, from
 // Yazwh0/vera-module boot-image-select). Reset always comes back to image 0.
@@ -16,13 +19,14 @@ import BM="bm.bmasm";
 // The flash is reached through VERA's SPI registers with JP1 closed, when the SD card can't be. So files are loaded
 // first, then JP1 is closed for the flash, then opened again.
 //
-// Every erase and program goes through flash_command, which refuses an address this mode may not change: normally
-// only images 1 to 3, and while installing, image 0 and the header's sector. Everything written is read back.
+// Every erase and program goes through flash_command, which refuses an address the job may not change: writing an
+// image only images 0 to 3, installing only the boot table's sector. Everything written is read back.
 //
 // BitMagic's emulator has the flash too: set veraFlash and veraFlashOutput in project.json, and JP1 with the
 // variables view or the MCP's set_vera_jp1.
 
 const string BackupName = "@:VERABAK.BIN,S,W";
+const string Image0Save = "@:VERA0.BIN,S,W";
 const string ImageName = "VERA0.BIN";
 
 void say(string text)
@@ -31,8 +35,8 @@ void say(string text)
     BM.Petscii(text);
 }
 
-// one entry of the header: a jump to the image at high * $10000, the form icemulti writes
-void header_entry(int high)
+// one entry of the boot table: a jump to the image at high * $10000, the form icemulti writes
+void boot_entry(int high)
 {
     .byte $7e, $aa, $99, $7e, $92, $00, $00, $44, $03, @(high), $00, $00, $82, $00, $00, $01, $08
     .byte $00, $00, $00, $00, $00, $00, $00, $00, $00, $00, $00, $00, $00, $00, $00
@@ -51,6 +55,8 @@ BM.X16Header();
 .const CHKOUT $ffc9
 .const CLRCHN $ffcc
 .const READST $ffb7
+.const CHKIN $ffc6
+.const CHRIN $ffcf
 .const CINT $ff81
 
 .const RAM_BANK $00
@@ -70,13 +76,13 @@ BM.X16Header();
     .padvar byte[3] addr    ; a flash address: low, middle, high
 .endsegment
 
-.segment BSS $8000 $0400
+.segment BSS $8000 $0800
     .padvar ushort pages        ; the file's length, in 256 byte pages
     .padvar ushort page
     .padvar byte base           ; the high byte of the region being written
     .padvar byte image
-    .padvar byte install_mode   ; 1 while installing: image 0 and the header may be written
-    .padvar byte danger         ; 1 while the header is being written
+    .padvar byte install_mode   ; 1 while installing: only the boot table may be written
+    .padvar byte danger         ; 1 while VERA wouldn't start if reset
     .padvar byte retries
     .padvar byte cmd
     .padvar byte saved_sp
@@ -90,6 +96,14 @@ BM.X16Header();
     .padvar byte[3] flash_id_bytes
     .padvar byte[16] filename
     .padvar byte[256] pagebuf
+    .padvar byte[256] crc_table_lo  ; the CRC-16 ($1021) of each byte, for the bitstream checksum
+    .padvar byte[256] crc_table_hi
+    .padvar ushort crc
+    .padvar byte[5] window      ; the last five bytes checked, oldest first
+    .padvar ushort[4] crc_after ; the CRC after each of the four before the newest
+    .padvar byte new_byte
+    .padvar ushort save_name    ; save_buffer's file name
+    .padvar byte save_length
 .endsegment
 
 .proc main
@@ -98,6 +112,7 @@ BM.X16Header();
     tsx
     stx saved_sp
     stz spi_active
+    jsr make_crc_table
     jmp menu
 .endproc
 
@@ -115,11 +130,12 @@ BM.X16Header();
     say("\r\r");
     say("S  STATUS\r");
     say("B  BACK UP $000000-$01FFFF TO VERABAK.BIN\r");
+    say("0  WRITE VERA0.BIN TO IMAGE 0 ($020000), WHICH VERA STARTS FROM\r");
     say("1  WRITE VERA1.BIN TO IMAGE 1 ($040000)\r");
     say("2  WRITE VERA2.BIN TO IMAGE 2 ($060000)\r");
     say("3  WRITE VERA3.BIN TO IMAGE 3 ($080000)\r");
     say("R  RESTART VERA FROM AN IMAGE\r");
-    say("I  INSTALL THE HEADER AND IMAGE 0, FROM VERA0.BIN\r");
+    say("I  INSTALL THE BOOT TABLE, SO VERA STARTS FROM IMAGE 0\r");
     say("Q  QUIT\r");
 
 .key:
@@ -134,7 +150,7 @@ BM.X16Header();
     jsr backup
     jmp menu
 .not_b:
-    cmp #$31
+    cmp #$30
     bcc +not_image
     cmp #$34
     bcs +not_image
@@ -167,7 +183,7 @@ BM.X16Header();
     sta RAM_BANK
     lda danger
     beq +safe
-    say("\rDON'T RESET OR TURN OFF THE X16: VERA WOULDN'T START. LEAVE JP1 CLOSED AND INSTALL AGAIN.\r");
+    say("\rDON'T RESET OR TURN OFF THE X16: VERA WOULDN'T START. LEAVE JP1 CLOSED AND TRY AGAIN.\r");
 .safe:
     stz install_mode
     say("PRESS A KEY.\r");
@@ -254,12 +270,14 @@ BM.X16Header();
     cmp #$56                ; V
     bne unknown
     lda $9f2a
+    sta tmp                 ; the major: pla below needs A
     ldx $9f2b
     ldy $9f2c
     pla
     sta VERA_CTRL
     phy
     phx
+    lda tmp
     jsr print_dec
     lda #$2e
     jsr chrout
@@ -516,14 +534,13 @@ BM.X16Header();
     rts
 .endproc
 
-; Stops the tool before an erase or program (cmd) at addr that this mode may not do: normally only images 1 to 3,
-; $040000-$09FFFF; while installing only image 0, $020000-$03FFFF, and the header's sector, $000000-$000FFF, which
-; can't take a 64K erase.
+; Stops the tool before an erase or program (cmd) at addr that this job may not do: an image write only images 0 to 3,
+; $020000-$09FFFF; installing the boot table only its sector, $000000-$000FFF, which can't take a 64K erase.
 .proc check_allowed
     lda install_mode
-    beq normal
+    beq images
     lda addr+2
-    bne image0
+    bne refuse
     lda cmd
     cmp #$d8
     beq refuse
@@ -531,15 +548,9 @@ BM.X16Header();
     cmp #$10
     bcs refuse
     rts
-.image0:
-    cmp #$02
-    bcc refuse
-    cmp #$04
-    bcs refuse
-    rts
-.normal:
+.images:
     lda addr+2
-    cmp #$04
+    cmp #$02
     bcc refuse
     cmp #$0a
     bcs refuse
@@ -643,7 +654,7 @@ BM.X16Header();
 .endproc
 
 ; Loads the file named in filename (A is its length) into the buffer, and checks it looks like a VERA bitstream:
-; 96K to 128K, starting with the sync word or a comment before it. Carry clear when it does.
+; 96K to 128K, with the sync word in the first 256 bytes. Carry clear when it does.
 .proc load_file
     ldx #<filename
     ldy #>filename
@@ -739,16 +750,9 @@ BM.X16Header();
     stz page
     stz page+1
     jsr buf_point
+    ; the FPGA skips anything before the sync word: normally a comment starting FF 00, but VERAs have shipped with
+    ; only part of it
     ldy #0
-    jsr sync_at
-    beq signature
-    lda (ptr)
-    cmp #$ff
-    bne bad_signature
-    ldy #1
-    lda (ptr), y
-    bne bad_signature
-    ldy #2
 .:
     jsr sync_at
     beq signature
@@ -764,8 +768,14 @@ BM.X16Header();
 .signature:
     lda saved_bank
     sta RAM_BANK
-    say("IT LOOKS LIKE A VERA BITSTREAM.\r");
+    jsr check_checksum
+    bcs bad_checksum
+    say("A VERA BITSTREAM, CHECKSUM RIGHT.\r");
     clc
+    rts
+.bad_checksum:
+    say("IT LOOKS LIKE A BITSTREAM, BUT ITS CHECKSUM IS WRONG.\r");
+    sec
     rts
 .endproc
 
@@ -810,6 +820,200 @@ BM.X16Header();
     lda image
     ora #$30
     sta filename+4
+    rts
+.endproc
+
+; ---------------------------------------------------------------------------------------------------------------------
+; The bitstream's checksum, as the FPGA checks it when it loads: a CRC-16 (polynomial $1021, starting $FFFF) of every
+; byte after the reset checksum command (01 05), up to and including the check command (22), equals the two bytes
+; after it, which are followed by wake up (01 06).
+
+.proc make_crc_table
+    ldx #0
+.next:
+    stx crc+1
+    stz crc
+    ldy #8
+.bit:
+    asl crc
+    rol crc+1
+    bcc +no_poly
+    lda crc+1
+    eor #$10
+    sta crc+1
+    lda crc
+    eor #$21
+    sta crc
+.no_poly:
+    dey
+    bne bit
+    lda crc+1
+    sta crc_table_hi, x
+    lda crc
+    sta crc_table_lo, x
+    inx
+    bne next
+    rts
+.endproc
+
+; Checks the checksum of the bitstream in the first `pages` pages of the buffer. Carry clear when it's right.
+.proc check_checksum
+    stz page
+    stz page+1
+    jsr buf_point
+    ldy #0
+.find_sync:
+    jsr sync_at
+    beq found_sync
+    iny
+    cpy #252
+    bne find_sync
+    jmp bad
+.found_sync:
+    tya
+    clc
+    adc #4
+    tay
+    ldx #16                 ; the reset comes straight after the sync word, after a few settings
+.find_reset:
+    lda (ptr), y
+    cmp #$01
+    bne +not_reset
+    iny
+    lda (ptr), y
+    dey
+    cmp #$05
+    beq found_reset
+.not_reset:
+    iny
+    dex
+    bne find_reset
+    jmp bad
+.found_reset:
+    iny
+    iny
+    lda #$ff
+    sta crc
+    sta crc+1
+    ldx #4
+.clear:
+    stz window, x
+    dex
+    bpl clear
+
+.next_byte:
+    lda (ptr), y
+    jsr crc_byte
+    bcs good
+    iny
+    bne next_byte
+    inc page
+    bne +same_bank
+    inc page+1
+.same_bank:
+    lda page
+    cmp pages
+    lda page+1
+    sbc pages+1
+    bcs bad
+    jsr buf_point
+    ldy #0
+    bra next_byte
+
+.good:
+    lda saved_bank
+    sta RAM_BANK
+    clc
+    rts
+.bad:
+    lda saved_bank
+    sta RAM_BANK
+    sec
+    rts
+.endproc
+
+; Adds A to the CRC, keeping the last five bytes and the CRC after each, and sets carry when they're the check command
+; with the right checksum, then wake up. Keeps Y.
+.proc crc_byte
+    sta new_byte
+    lda window+1
+    sta window
+    lda window+2
+    sta window+1
+    lda window+3
+    sta window+2
+    lda window+4
+    sta window+3
+    lda new_byte
+    sta window+4
+    ldx #5
+.shift:
+    lda crc_after, x
+    sta crc_after+2, x
+    dex
+    bpl shift
+    lda crc
+    sta crc_after
+    lda crc+1
+    sta crc_after+1
+
+    lda crc+1
+    eor new_byte
+    tax
+    lda crc
+    eor crc_table_hi, x
+    sta crc+1
+    lda crc_table_lo, x
+    sta crc
+
+    ; crc_after+6 is the CRC after the oldest byte in the window
+    lda window
+    cmp #$22
+    bne no
+    lda window+3
+    cmp #$01
+    bne no
+    lda window+4
+    cmp #$06
+    bne no
+    lda window+1
+    cmp crc_after+7
+    bne no
+    lda window+2
+    cmp crc_after+6
+    bne no
+    sec
+    rts
+.no:
+    clc
+    rts
+.endproc
+
+; Reads the 128K at base into the buffer, and sets pages to it.
+.proc read_region
+    stz addr
+    stz addr+1
+    lda base
+    sta addr+2
+    jsr read_begin
+    stz page
+    stz page+1
+    stz pages
+    lda #$02
+    sta pages+1
+.next:
+    jsr buf_point
+    ldy #0
+.:
+    jsr read_byte
+    sta (ptr), y
+    iny
+    bne -
+    jsr next_page
+    bcc next
+    jsr spi_deselect
+    lda saved_bank
+    sta RAM_BANK
     rts
 .endproc
 
@@ -941,23 +1145,22 @@ BM.X16Header();
     jmp spi_deselect
 .endproc
 
-; What's at the start of pagebuf: A = 0 erased, 1 a bitstream, 2 something else.
+; What's at the start of pagebuf: A = 0 erased, 1 a bitstream (the sync word in its 160 bytes), 2 something else.
 .proc classify
     lda #<pagebuf
     sta ptr
     lda #>pagebuf
     sta ptr+1
     ldy #0
+.:
     jsr sync_at
     beq bitstream
+    iny
+    cpy #157
+    bne -
     lda pagebuf
-    cmp #$ff
-    bne other
-    lda pagebuf+1
-    beq bitstream           ; FF 00: a comment, then the bitstream
-    cmp #$ff
-    bne other
-    lda pagebuf+2
+    and pagebuf+1
+    and pagebuf+2
     and pagebuf+3
     cmp #$ff
     bne other
@@ -971,14 +1174,14 @@ BM.X16Header();
     rts
 .endproc
 
-; Carry clear when pagebuf's 160 bytes are the header. With A = 1, also when each byte is the header's or $ff, as a
-; header part written, or erased, is.
-.proc is_header
+; Carry clear when pagebuf's 160 bytes are the boot table. With A = 1, also when each byte is the boot table's or $ff, as a
+; boot table part written, or erased, is.
+.proc is_boot_table
     sta tmp
     ldx #0
 .:
     lda pagebuf, x
-    cmp header, x
+    cmp boot_table, x
     beq +same
     lda tmp
     beq no
@@ -1006,15 +1209,15 @@ BM.X16Header();
     stz addr+2
     jsr read_160
     lda #0
-    jsr is_header
-    bcs not_header
-    say("THE HEADER: IMAGE 0 STARTS AT POWER ON AND RESET.\r");
+    jsr is_boot_table
+    bcs not_boot_table
+    say("THE BOOT TABLE: IMAGE 0 STARTS AT POWER ON AND RESET.\r");
     jmp images
-.not_header:
+.not_boot_table:
     jsr classify
     cmp #1
     bne +not_shipped
-    say("ONE BITSTREAM, AS SHIPPED, WITH NO HEADER. RUN I TO INSTALL.\r");
+    say("ONE BITSTREAM, AS SHIPPED, WITH NO BOOT TABLE. RUN I TO INSTALL.\r");
     jmp images
 .not_shipped:
     cmp #0
@@ -1064,34 +1267,51 @@ BM.X16Header();
 .proc backup
     jsr close_jp1
     say("READING $000000-$01FFFF ");
-    stz addr
-    stz addr+1
-    stz addr+2
-    jsr read_begin
-    stz page
-    stz page+1
-    stz pages
-    lda #$02
-    sta pages+1
-.next:
-    jsr buf_point
-    ldy #0
-.:
-    jsr read_byte
-    sta (ptr), y
-    iny
-    bne -
-    jsr next_page
-    bcc next
-    jsr spi_deselect
-    lda saved_bank
-    sta RAM_BANK
+    stz base
+    jsr read_region
     jsr open_jp1
 
     say("\rSAVING VERABAK.BIN ");
+    lda #<backup_name
+    sta save_name
+    lda #>backup_name
+    sta save_name+1
     lda #@(BackupName.Length)
-    ldx #<backup_name
-    ldy #>backup_name
+    sta save_length
+    jsr save_buffer
+
+    ; as shipped, that's the VERA that's running: offer it for image 0
+    jsr check_checksum
+    bcc +bitstream
+    rts
+.bitstream:
+    say("IT'S A VERA BITSTREAM, CHECKSUM RIGHT.\r");
+    jsr image0_exists
+    bcs +not_there
+    say("VERA0.BIN IS ALREADY ON THE CARD. REPLACE IT WITH THIS BACKUP, TO WRITE TO IMAGE 0 WITH 0?");
+    bra ask
+.not_there:
+    say("SAVE IT AS VERA0.BIN TOO, TO WRITE TO IMAGE 0 WITH 0?");
+.ask:
+    jsr ask_yes
+    bcc +save
+    rts
+.save:
+    say("SAVING VERA0.BIN ");
+    lda #<image0_save
+    sta save_name
+    lda #>image0_save
+    sta save_name+1
+    lda #@(Image0Save.Length)
+    sta save_length
+    jmp save_buffer
+.endproc
+
+; Saves `pages` pages of the buffer to the file save_name (save_length long, with @: and ,S,W).
+.proc save_buffer
+    lda save_length
+    ldx save_name
+    ldy save_name+1
     jsr SETNAM
     lda #2
     ldx #8
@@ -1146,8 +1366,54 @@ BM.X16Header();
     jmp abort
 .endproc
 
+; Carry clear when VERA0.BIN is on the card: opens it, and reads the drive's status, which is 00 if it's there.
+.proc image0_exists
+    lda #@(ImageName.Length)
+    ldx #<image_name
+    ldy #>image_name
+    jsr SETNAM
+    lda #3
+    ldx #8
+    ldy #3
+    jsr SETLFS
+    jsr OPEN
+    lda #0
+    jsr SETNAM
+    lda #15
+    ldx #8
+    ldy #15
+    jsr SETLFS
+    jsr OPEN
+    ldx #15
+    jsr CHKIN
+    jsr CHRIN
+    sta tmp
+    jsr CHRIN
+    ora tmp                 ; "00" is $30 $30
+    sta tmp
+.drain:
+    jsr READST
+    bne drained
+    jsr CHRIN
+    bra drain
+.drained:
+    jsr CLRCHN
+    lda #15
+    jsr CLOSE
+    lda #3
+    jsr CLOSE
+    lda tmp
+    cmp #$30
+    beq +exists
+    sec
+    rts
+.exists:
+    clc
+    rts
+.endproc
+
 ; ---------------------------------------------------------------------------------------------------------------------
-; Images 1 to 3
+; Images 0 to 3
 
 .proc write_image
     jsr image_filename
@@ -1160,6 +1426,27 @@ BM.X16Header();
     jmp abort
 .loaded:
     jsr close_jp1
+    stz danger
+
+    ; with the boot table there, VERA starts from image 0
+    lda image
+    beq +image0
+    jmp ask
+.image0:
+    stz addr
+    stz addr+1
+    stz addr+2
+    jsr read_160
+    lda #0
+    jsr is_boot_table
+    bcc +starts_here
+    jmp ask
+.starts_here:
+    lda #1
+    sta danger
+    say("VERA STARTS FROM IMAGE 0, SO ONCE IT'S ERASED VERA WON'T START UNTIL IT'S WRITTEN. DON'T RESET OR TURN OFF UNTIL THIS SAYS DONE.\r");
+
+.ask:
     lda image
     asl
     clc
@@ -1181,8 +1468,9 @@ BM.X16Header();
     bcc +written
     jmp abort
 .written:
+    stz danger
     jsr open_jp1
-    say("\rDONE. R RESTARTS VERA FROM IT, AND RESET COMES BACK TO IMAGE 0.\r");
+    say("\rDONE. R RESTARTS VERA FROM AN IMAGE, AND RESET STARTS IMAGE 0.\r");
     rts
 .endproc
 
@@ -1234,60 +1522,60 @@ BM.X16Header();
 .endproc
 
 ; ---------------------------------------------------------------------------------------------------------------------
-; Install: image 0 and the header
+; Install: the boot table, so VERA starts from image 0 at $020000 and can reload images 0 to 3
 
 .proc install
-    say("\rINSTALL WRITES VERA0.BIN AS IMAGE 0 AT $020000, THEN THE HEADER AT $000000.\r");
-    stz image
-    jsr image_filename
-    say("LOADING VERA0.BIN: ");
-    lda #@(ImageName.Length)
-    jsr load_file
-    bcc +loaded
-    jmp abort
-.loaded:
+    say("\rINSTALL WRITES THE BOOT TABLE AT $000000, SO VERA STARTS FROM IMAGE 0 AT $020000.\r");
     jsr close_jp1
 
-    ; what VERA starts from now
+    ; VERA needs something to start from
     stz addr
     stz addr+1
+    lda #$02
+    sta addr+2
+    say("CHECKING IMAGE 0 ");
+    lda #$02
+    sta base
+    jsr read_region
+    jsr check_checksum
+    bcc +image0
+    say("\rIMAGE 0 ISN'T A WHOLE VERA BITSTREAM (ITS CHECKSUM ISN'T RIGHT), SO VERA WOULDN'T START. WRITE IMAGE 0 FIRST, WITH 0.\r");
+    jmp abort
+.image0:
+    say("\rIMAGE 0 IS A VERA BITSTREAM, CHECKSUM RIGHT.\r");
+
+    ; what VERA starts from now
     stz addr+2
     jsr read_160
+    lda #0
+    jsr is_boot_table
+    bcs +not_installed
+    say("THE BOOT TABLE IS ALREADY THERE, SO THERE'S NOTHING TO DO.\r");
+    jmp open_jp1
+.not_installed:
     lda #1
-    jsr is_header
-    bcs not_header
-    say("THE HEADER IS THERE, OR PART OF IT: IT'LL BE WRITTEN AGAIN.\r");
-    jmp image0
-.not_header:
+    jsr is_boot_table
+    bcs +not_part
+    say("PART OF THE BOOT TABLE IS THERE: IT'LL BE WRITTEN AGAIN.\r");
+    jmp ask
+.not_part:
     jsr classify
     cmp #1
-    beq shipped
+    beq +shipped
     say("SOMETHING UNEXPECTED IS AT $000000, SO THIS STOPS HERE.\r");
     jmp abort
 .shipped:
     say("VERA STARTS FROM ONE BITSTREAM AT $000000, AS SHIPPED.\r");
 
-.image0:
-    say("WRITE VERA0.BIN TO IMAGE 0 AT $020000? VERA DOESN'T START FROM THERE YET, SO THIS IS SAFE.");
+.ask:
+    say("WRITE THE BOOT TABLE? ONCE ITS SECTOR IS ERASED, VERA WON'T START UNTIL IT'S WRITTEN. DON'T RESET OR TURN OFF UNTIL THIS SAYS DONE. GO?");
     jsr ask_yes
-    bcc +go
-    jmp abort
-.go:
-    lda #1
-    sta install_mode
-    lda #$02
-    sta base
-    jsr write_region
-    bcc +written
-    jmp abort
-.written:
-    say("\rNOW THE HEADER AT $000000. ONCE ITS SECTOR IS ERASED, VERA WON'T START UNTIL THE HEADER IS WRITTEN. DON'T RESET OR TURN OFF UNTIL THIS SAYS DONE. GO?");
-    jsr ask_yes
-    bcc +write_header
+    bcc +write_boot_table
     jmp abort
 
-.write_header:
+.write_boot_table:
     lda #1
+    sta install_mode
     sta danger
     lda #3
     sta retries
@@ -1296,28 +1584,30 @@ BM.X16Header();
     stz addr+1
     stz addr+2
     jsr erase4
-    lda #<header
+    lda #<boot_table
     sta ptr
-    lda #>header
+    lda #>boot_table
     sta ptr+1
     jsr program_page
 
-    ; read it back, all 256 bytes: the header and the $ff after it
+    ; read it back, all 256 bytes: the boot table and the $ff after it
     jsr read_begin
     ldy #0
 .:
     jsr read_byte
-    cmp header, y
-    bne bad
+    cmp boot_table, y
+    beq +same
+    jmp bad
+.same:
     iny
     bne -
     jsr spi_deselect
 
     stz danger
     stz install_mode
-    say("HEADER WRITTEN AND CHECKED.\r");
+    say("BOOT TABLE WRITTEN AND CHECKED.\r");
     jsr open_jp1
-    say("\rDONE. RESET THE X16 AND VERA STARTS IMAGE 0 THROUGH THE HEADER.\r");
+    say("\rDONE. RESET THE X16 AND VERA STARTS FROM IMAGE 0 THROUGH THE BOOT TABLE.\r");
     rts
 
 .bad:
@@ -1326,7 +1616,7 @@ BM.X16Header();
     beq +tried
     jmp again
 .tried:
-    say("THE HEADER DIDN'T CHECK OUT AFTER 3 TRIES. DON'T RESET. PRESS A KEY TO TRY AGAIN.\r");
+    say("THE BOOT TABLE DIDN'T CHECK OUT AFTER 3 TRIES. DON'T RESET. PRESS A KEY TO TRY AGAIN.\r");
     jsr wait_key
     lda #3
     sta retries
@@ -1340,14 +1630,16 @@ BM.X16Header();
     BM.Petscii(ImageName, false);
 .backup_name:
     BM.Petscii(BackupName, false);
+.image0_save:
+    BM.Petscii(Image0Save, false);
 
-; The header and the rest of its page, as written to $000000. Power on, then images 0 to 3.
-.header:
-    header_entry(0x02);
-    header_entry(0x02);
-    header_entry(0x04);
-    header_entry(0x06);
-    header_entry(0x08);
+; The boot table and the rest of its page, as written to $000000. Power on, then images 0 to 3.
+.boot_table:
+    boot_entry(0x02);
+    boot_entry(0x02);
+    boot_entry(0x04);
+    boot_entry(0x06);
+    boot_entry(0x08);
     for (var i = 0; i < 96; i++)
     {
     .byte $ff

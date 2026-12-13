@@ -15,7 +15,7 @@ hardware/*.PRG
 hardware/*.o
 # built bitstreams and flash images
 hardware/veraflash/bitstreams/
-hardware/veraflash/app/
-hardware/veraflash/bin/
+hardware/*/app/
+hardware/*/bin/
 hardware/veraflash/test/out/
 hardware/veraflash/test/sd/
