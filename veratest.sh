@@ -38,7 +38,7 @@ passed=0; failed=0; known=0; fixed=0
 for t in "$@"; do
     t=$(realpath "$t")
     name=$(basename "$t")
-    bug=$(head -1 "$t/known-bug" 2>/dev/null || true)
+    bug=$(head -1 "$t/known-bug" 2>/dev/null | tr -d '\r' || true)
     rm -f "$t"/{start,end}.x16snap "$t"/frame.{ppm,png} "$t"/reference.png "$t"/diff.png "$t"/trace.txt
     log="$t/veratest.log"
     : > "$log"
@@ -54,7 +54,7 @@ for t in "$@"; do
     [ -f "$script" ] || { script="$t/trace.txt"; history=--snapshot-history; }
 
     # the second STP is optional: if the app only has one, X16E times out waiting for it
-    args=$(cat "$t/emulator.args" 2>/dev/null || true)
+    args=$(tr -d '\r' < "$t/emulator.args" 2>/dev/null || true)
     "$X16E" --prg "$(path_for "$X16E" "$prg")" --snapshot-on-stp "$(path_for "$X16E" "$t/start.x16snap")" \
         "$(path_for "$X16E" "$t/end.x16snap")" $history $args --timeout 30 > "$t/emulator.log" 2>&1 || true
     if [ ! -f "$t/start.x16snap" ]; then

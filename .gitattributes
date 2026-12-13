@@ -2,3 +2,4 @@
 *.py text eol=lf
 *.txt text eol=lf
 known-bug text eol=lf
+emulator.args text eol=lf
