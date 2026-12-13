@@ -19,6 +19,31 @@ KNOWN  fx_line_4bpp: steep 4bpp lines from FX line draw go straight down, or two
 1 passed, 0 known bugs fixed, 3 known bugs, 0 failed
 ```
 
+## Working on VERA
+
+How we use it to change VERA, from a bug to a pull request on vera-module:
+
+1. **Show the problem in a test.** Write a small X16 program that does what goes wrong, as a test in `tests/` (see
+   [Writing a test](#writing-a-test)). If VERA as released gets it wrong, add a `known-bug` file saying what, so the test
+   reads KNOWN until it's fixed. For things the emulator can't show, such as bus timing or the 65C816's back to back
+   accesses, use a [bus script](#bus-scripts).
+2. **Decide what's right.** The tests check the RTL against the BitMagic emulator. Where the emulator models the
+   hardware's behaviour, and where it follows the official emulator instead (`--fxfixed`), should be a choice made on
+   purpose, not by accident.
+3. **Change VERA on a branch** of vera-module, with `vera` pointed at it (see [Testing a change to
+   VERA](#testing-a-change-to-vera)). Run every test: the new one should read FIXED, and nothing else should change.
+4. **Build it** with `synth\synth.ps1` (see [Building the bitstream](#building-the-bitstream)). Check there are no
+   timing errors, and compare the margins with a build of VERA as released. Use `-BusTiming` to see how the CPU bus
+   is captured: the write data hold margin varies from build to build, and a build with too little of it can work on a
+   65C02 and fail on a 65C816.
+5. **Try it on an X16,** without replacing the VERA it starts with (see [Switching between
+   bitstreams](#switching-between-bitstreams)). Give the build its own version number, write it to one of images 1 to 3
+   with `veraflash`, switch to it, check `HELP` shows the version, and run the hardware tests: `verabus` for ordinary
+   accesses, `vera816` on a 65C816, and `verasoak` for a long run. Try both a 65C02 and a 65C816 if you can: they put
+   different things on the bus. Reset comes back to image 0.
+6. **Open the pull request** on vera-module with only the RTL change. The tests stay here: link to them, and give the
+   results from simulation, synthesis (timing and bus margins against the release) and hardware.
+
 ## What you need
 
 It runs on Linux, or WSL on Windows.
@@ -214,6 +239,59 @@ goes wrong, leave JP1 closed and try again).
 BitMagic's emulator has VERA's flash, so the whole thing can be tried there first: `hardware/veraflash/test` starts
 from a flash as shipped (put the bitstreams in `test/sd` and `test/out/shipped.bin`), JP1 is in the Variables view
 or the MCP's `set_vera_jp1`, and the flash is saved to `test/out/flash.bin` at the end.
+
+## Gotchas
+
+Things that have caught us out.
+
+**The CPU**
+- A 65C816 isn't a 65C02 on the bus, even running 65C02 code. Its 16-bit loads and stores make two VERA accesses on
+  back to back cycles. Its internal cycles look like reads to the X16 (which has no VDA or VPA). And while phi2 is low it
+  drives the bank address onto the data pins, so VERA has to have taken the write data before then. Test on both CPUs.
+- In 65C816 native mode, turn interrupts off (`sei`) before `xce`: the KERNAL's handler can't cope with an interrupt
+  there. After 16-bit code, clear B, the top of the accumulator (`lda #0 : xba`), before calling the KERNAL.
+
+**Building VERA**
+- The FPGA is about 95% full, so every build is placed differently, and margins move by a nanosecond or two between
+  builds of the same source. Now and then a connection is left unrouted; `synth.ps1` tries again.
+- VERA's own constraints don't time the CPU bus capture, so its margin is whatever a build happens to get. One build of
+  48.0.1 had 1.9 ns of write data hold where others had over 4 ns, and it corrupted ordinary writes on a 65C816 while
+  working on a 65C02. Check the bus margins of the build you're going to use, not just that it has no timing errors.
+
+**The flash and switching bitstreams**
+- Not every VERA's flash starts with a whole bitstream file: one started 32 bytes in, part way through the comment.
+  The FPGA skips everything up to the sync word (`7E AA 99 7E`), so look for that rather than `FF 00`. A bitstream's own
+  checksum is a CRC-16 ($1021, starting $FFFF) of everything after `01 05` up to and including the `22`, checked
+  against the two bytes after it.
+- Without a boot table, writing `$80` to CTRL only reloads VERA because the reload starts reading at `$000020`, just
+  before the sync word. Any other image needs the boot table.
+- After a reload, all of VERA's registers are back to their defaults, its interrupts included, and the KERNAL reads the
+  keyboard on VERA's vsync interrupt. So call CINT (`$FF81`) to set the screen up again, but only once VERA has finished
+  loading, about half a second. Too soon and the keyboard never comes back:
+  `POKE $9F25,$81:FOR I=1 TO 2000:NEXT:SYS $FF81`.
+- With JP1 closed, VERA's SPI goes to the flash and the SD card can't be reached. Load files first, then close JP1.
+
+**The emulator**
+- BitMagic's emulator doesn't reload VERA from its flash: writing bit 7 of CTRL does nothing there.
+- It reports VERA version 255.255.255.
+- Where it and the RTL differ, decide which is right: it models VERA FX's hardware bugs unless `--fxfixed` is given, and
+  its bitmap modes don't OR bit 7 into T256C colours as the RTL does.
+- The test bench reads snapshots with the `X16Emulator.cs` X16E was built from, so the two have to match: "cpu_state.bin
+  doesn't match CpuState" means they don't. `setup.sh` gets a matching pair. Building BitMagic yourself, build X16E as
+  BitMagic's build steps say (without `-p:Platform=x64`, which builds into `bin/x64`) and copy the new `EmulatorCore.dll` next
+  to it.
+
+**BitMagic.X16Remote**
+- On an early R47 prerelease ROM that still has the old screen editor line table at `$0334`, the debugger's handler at
+  `$0342` sits on it: every line gets a blank row after it, and CINT overwrites the handler, so the X16 never comes back.
+  Deploy with `--handler $07E9` ([X16Remote#2](https://github.com/Yazwh0/BitMagic.X16Remote/issues/2)).
+- In scripts, `w` reads plain numbers as decimal: write `$83`, not `83`.
+- Keep VRAM reads to 512 bytes or less ([X16Remote#1](https://github.com/Yazwh0/BitMagic.X16Remote/issues/1)).
+
+**Test programs**
+- Turn interrupts off around the test: the KERNAL's cursor blink moves VERA's address.
+- In ca65, character constants are PETSCII for the X16: compare VERA's "V" with `$56`, not `'V'`. And `cl65 -D` doesn't
+  define assembler symbols: use `--asm-define`.
 
 ## Layout
 
