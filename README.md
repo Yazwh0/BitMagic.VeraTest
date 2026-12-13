@@ -160,6 +160,33 @@ q
 
 Keep each `vm` read to 512 bytes or less ([X16Remote#1](https://github.com/Yazwh0/BitMagic.X16Remote/issues/1)).
 
+## Switching between bitstreams
+
+VERA's flash can hold four bitstreams. With a VERA that supports it ([Yazwh0/vera-module
+boot-image-select](https://github.com/Yazwh0/vera-module/tree/boot-image-select)), writing `$80` to `$83` to CTRL
+(`$9F25`) reloads VERA from image 0 to 3, and reset always comes back to image 0. So a test build can be tried on the
+X16 without touching the VERA it starts with.
+
+`hardware/veraflash` is a BitMagic program that runs on the X16 and writes the flash through VERA's SPI registers,
+with JP1 closed:
+
+| Key | |
+|---|---|
+| S | What's in the flash |
+| B | Back up `$000000-$01FFFF` (the VERA it ships with) to `VERABAK.BIN` |
+| I | Install, once: `VERA0.BIN` as image 0 at `$020000`, then the header at `$000000` |
+| 1, 2, 3 | Write `VERA1.BIN` to `VERA3.BIN` to images 1 to 3 (`$040000`, `$060000`, `$080000`) |
+| R | Restart VERA from an image |
+
+Every erase and write goes through one check that refuses anything outside what the job may change, and everything
+written is read back. `VERA0.BIN` is `synth\synth.ps1` run with `vera` at boot-image-select. Install is the step that
+matters: between erasing the first 4K and writing the header, VERA wouldn't start, so don't reset until it says done
+(if something goes wrong, leave JP1 closed and run it again).
+
+BitMagic's emulator has VERA's flash, so the whole thing can be tried there first: `hardware/veraflash/test` starts
+from a flash as shipped (put the bitstreams in `test/sd` and `test/out/shipped.bin`), JP1 is in the Variables view
+or the MCP's `set_vera_jp1`, and the flash is saved to `test/out/flash.bin` at the end.
+
 ## Layout
 
 | | |
@@ -170,7 +197,7 @@ Keep each `vm` read to 512 bytes or less ([X16Remote#1](https://github.com/Yazwh
 | `tests/` | the tests |
 | `tools/frame.py` | turns a frame into a PNG and compares it with a reference |
 | `synth/` | the Radiant build, the bus timing constraints and the summary |
-| `hardware/` | tests for real hardware |
+| `hardware/` | tests for real hardware, and `veraflash`, which writes VERA's flash |
 
 `snapshot.py` reads the emulator's state using the `CpuState` struct in BitMagic's `X16Emulator.cs`, so it needs the
 BitMagic source the emulator was built from. Snapshots aren't meant to be kept.

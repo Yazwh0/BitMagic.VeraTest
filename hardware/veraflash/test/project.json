@@ -1,0 +1,8 @@
+{
+  "source": "../veraflash.bmasm",
+  "outputFolder": "out/app",
+  "compileOptions": { "binFolder": "out/bin", "rebuild": true },
+  "sdCardFiles": [ { "source": "sd/*.BIN" } ],
+  "veraFlash": "out/shipped.bin",
+  "veraFlashOutput": "out/flash.bin"
+}

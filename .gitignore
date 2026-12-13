@@ -13,3 +13,9 @@ __pycache__/
 # hardware test builds
 hardware/*.PRG
 hardware/*.o
+# built bitstreams and flash images
+hardware/veraflash/bitstreams/
+hardware/veraflash/app/
+hardware/veraflash/bin/
+hardware/veraflash/test/out/
+hardware/veraflash/test/sd/

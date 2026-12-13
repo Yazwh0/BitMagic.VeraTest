@@ -1,0 +1,1280 @@
+import BM="bm.bmasm";
+
+// VERAFLASH: puts VERA bitstreams into a multi-image flash, from the X16, so VERA can switch between them.
+//
+// VERA's flash (a W25Q16, 2MB) is laid out as:
+//
+//   $000000  the header: where each image starts, and that image 0 loads at power on and reset
+//   $020000  image 0, the VERA that starts. Written once, with the header, by I
+//   $040000  image 1  \
+//   $060000  image 2   > written from VERA1.BIN to VERA3.BIN, as often as you like
+//   $080000  image 3  /
+//
+// Writing $80 to $83 to CTRL ($9F25) reloads VERA from image 0 to 3, with a VERA that supports it (image 0 here, from
+// Yazwh0/vera-module boot-image-select). Reset always comes back to image 0.
+//
+// The flash is reached through VERA's SPI registers with JP1 closed, when the SD card can't be. So files are loaded
+// first, then JP1 is closed for the flash, then opened again.
+//
+// Every erase and program goes through flash_command, which refuses an address this mode may not change: normally
+// only images 1 to 3, and while installing, image 0 and the header's sector. Everything written is read back.
+//
+// BitMagic's emulator has the flash too: set veraFlash and veraFlashOutput in project.json, and JP1 with the
+// variables view or the MCP's set_vera_jp1.
+
+const string BackupName = "@:VERABAK.BIN,S,W";
+const string ImageName = "VERA0.BIN";
+
+void say(string text)
+{
+    jsr print
+    BM.Petscii(text);
+}
+
+// one entry of the header: a jump to the image at high * $10000, the form icemulti writes
+void header_entry(int high)
+{
+    .byte $7e, $aa, $99, $7e, $92, $00, $00, $44, $03, @(high), $00, $00, $82, $00, $00, $01, $08
+    .byte $00, $00, $00, $00, $00, $00, $00, $00, $00, $00, $00, $00, $00, $00, $00
+}
+
+BM.X16Header();
+    jmp main
+
+.const CHROUT $ffd2
+.const GETIN $ffe4
+.const SETNAM $ffbd
+.const SETLFS $ffba
+.const LOAD $ffd5
+.const OPEN $ffc0
+.const CLOSE $ffc3
+.const CHKOUT $ffc9
+.const CLRCHN $ffcc
+.const READST $ffb7
+.const CINT $ff81
+
+.const RAM_BANK $00
+.const VERA_CTRL $9f25
+.const SPI_DATA $9f3e
+.const SPI_CTRL $9f3f
+
+.const BUF_BANK 1           ; files and the backup are held in banks 1 to 16, up to 128K
+
+.const KEY_STOP $03
+.const KEY_Y $59
+.const KEY_N $4e
+
+.segment ZP $22 $5d
+    .padvar ushort ptr      ; the buffer, or whatever's being written
+    .padvar ushort pp       ; print's text
+    .padvar byte[3] addr    ; a flash address: low, middle, high
+.endsegment
+
+.segment BSS $8000 $0400
+    .padvar ushort pages        ; the file's length, in 256 byte pages
+    .padvar ushort page
+    .padvar byte base           ; the high byte of the region being written
+    .padvar byte image
+    .padvar byte install_mode   ; 1 while installing: image 0 and the header may be written
+    .padvar byte danger         ; 1 while the header is being written
+    .padvar byte retries
+    .padvar byte cmd
+    .padvar byte saved_sp
+    .padvar byte saved_bank
+    .padvar byte saved_spi
+    .padvar byte spi_active
+    .padvar byte tmp
+    .padvar ushort waitcount
+    .padvar byte[3] flash_id_bytes
+    .padvar byte[16] filename
+    .padvar byte[256] pagebuf
+.endsegment
+
+.proc main
+    lda RAM_BANK
+    sta saved_bank
+    tsx
+    stx saved_sp
+    stz spi_active
+    jmp menu
+.endproc
+
+.proc menu
+    ldx saved_sp
+    txs
+    jsr spi_end
+    stz install_mode
+    stz danger
+    lda saved_bank
+    sta RAM_BANK
+
+    say("\rVERA FLASH\r\r");
+    say("S  STATUS\r");
+    say("B  BACK UP $000000-$01FFFF TO VERABAK.BIN\r");
+    say("1  WRITE VERA1.BIN TO IMAGE 1 ($040000)\r");
+    say("2  WRITE VERA2.BIN TO IMAGE 2 ($060000)\r");
+    say("3  WRITE VERA3.BIN TO IMAGE 3 ($080000)\r");
+    say("R  RESTART VERA FROM AN IMAGE\r");
+    say("I  INSTALL THE HEADER AND IMAGE 0, FROM VERA0.BIN\r");
+    say("Q  QUIT\r");
+
+.key:
+    jsr wait_key
+    cmp #$53                ; S
+    bne +not_s
+    jsr status
+    jmp menu
+.not_s:
+    cmp #$42                ; B
+    bne +not_b
+    jsr backup
+    jmp menu
+.not_b:
+    cmp #$31
+    bcc +not_image
+    cmp #$34
+    bcs +not_image
+    and #$03
+    sta image
+    jsr write_image
+    jmp menu
+.not_image:
+    cmp #$52                ; R
+    bne +not_r
+    jsr restart
+    jmp menu
+.not_r:
+    cmp #$49                ; I
+    bne +not_i
+    jsr install
+    jmp menu
+.not_i:
+    cmp #$51                ; Q
+    bne key
+    ldx saved_sp
+    txs
+    rts
+.endproc
+
+; Something went wrong or was cancelled: back to the menu.
+.proc abort
+    jsr spi_end
+    lda saved_bank
+    sta RAM_BANK
+    lda danger
+    beq +safe
+    say("\rDON'T RESET OR TURN OFF THE X16: VERA WOULDN'T START. LEAVE JP1 CLOSED AND INSTALL AGAIN.\r");
+.safe:
+    stz install_mode
+    say("PRESS A KEY.\r");
+    jsr wait_key
+    jmp menu
+.endproc
+
+; ---------------------------------------------------------------------------------------------------------------------
+; Output and keys. The KERNAL is always called with the RAM bank we started with.
+
+; Prints the text after the jsr, up to a zero.
+.proc print
+    pla
+    sta pp
+    pla
+    sta pp+1
+.next:
+    inc pp
+    bne +ok
+    inc pp+1
+.ok:
+    lda (pp)
+    beq done
+    jsr chrout
+    bra next
+.done:
+    lda pp+1
+    pha
+    lda pp
+    pha
+    rts
+.endproc
+
+.proc chrout
+    phx
+    ldx RAM_BANK
+    phx
+    ldx saved_bank
+    stx RAM_BANK
+    jsr CHROUT
+    plx
+    stx RAM_BANK
+    plx
+    rts
+.endproc
+
+.proc print_hex
+    pha
+    lsr
+    lsr
+    lsr
+    lsr
+    jsr digit
+    pla
+    and #$0f
+.digit:
+    cmp #10
+    bcc +number
+    adc #6                  ; carry is set: 10 becomes 'A'
+.number:
+    adc #$30
+    jmp chrout
+.endproc
+
+; $hhmmll from addr
+.proc print_addr
+    lda #$24
+    jsr chrout
+    lda addr+2
+    jsr print_hex
+    lda addr+1
+    jsr print_hex
+    lda addr
+    jmp print_hex
+.endproc
+
+.proc print_image
+    lda image
+    ora #$30
+    jmp chrout
+.endproc
+
+; Waits for a key, returned in A.
+.proc wait_key
+.:
+    wai
+    ldx RAM_BANK
+    phx
+    ldx saved_bank
+    stx RAM_BANK
+    jsr GETIN
+    plx
+    stx RAM_BANK
+    cmp #0
+    beq -
+    rts
+.endproc
+
+; Y or N: carry clear for yes. Stop is no.
+.proc ask_yes
+    say(" (Y/N) ");
+.:
+    jsr wait_key
+    cmp #KEY_Y
+    beq yes
+    cmp #KEY_N
+    beq no
+    cmp #KEY_STOP
+    beq no
+    bra -
+.yes:
+    jsr chrout
+    lda #13
+    jsr chrout
+    clc
+    rts
+.no:
+    lda #KEY_N
+    jsr chrout
+    lda #13
+    jsr chrout
+    sec
+    rts
+.endproc
+
+; ---------------------------------------------------------------------------------------------------------------------
+; VERA's SPI. spi_begin keeps SPI_CTRL as it was, for the SD card, and spi_end puts it back.
+
+.proc spi_begin
+    lda spi_active
+    bne +done
+    lda SPI_CTRL
+    sta saved_spi
+    and #%11111000          ; deselected, fast clock, no auto transmit
+    sta SPI_CTRL
+    lda #1
+    sta spi_active
+.done:
+    rts
+.endproc
+
+.proc spi_end
+    lda spi_active
+    beq +done
+    jsr spi_deselect
+    lda saved_spi
+    and #%00000110
+    sta SPI_CTRL
+    stz spi_active
+.done:
+    rts
+.endproc
+
+; Sends A, returns what came back. Keeps X and Y.
+.proc spi_xfer
+    sta SPI_DATA
+.:
+    bit SPI_CTRL
+    bmi -
+    lda SPI_DATA
+    rts
+.endproc
+
+.proc spi_select
+    jsr spi_deselect
+    lda SPI_CTRL
+    ora #$01
+    sta SPI_CTRL
+    rts
+.endproc
+
+.proc spi_deselect
+    lda SPI_CTRL
+    and #$fe
+    sta SPI_CTRL
+    lda #$ff                ; a few clocks with nothing selected
+    jmp spi_xfer
+.endproc
+
+; ---------------------------------------------------------------------------------------------------------------------
+; The flash.
+
+; Reads the flash's ID into flash_id_bytes: carry clear when it's VERA's W25Q16, EF 40 15.
+.proc flash_id
+    jsr spi_begin
+    jsr spi_select
+    lda #$9f
+    jsr spi_xfer
+    lda #$00
+    jsr spi_xfer
+    sta flash_id_bytes
+    lda #$00
+    jsr spi_xfer
+    sta flash_id_bytes+1
+    lda #$00
+    jsr spi_xfer
+    sta flash_id_bytes+2
+    jsr spi_deselect
+    lda flash_id_bytes
+    cmp #$ef
+    bne no
+    lda flash_id_bytes+1
+    cmp #$40
+    bne no
+    lda flash_id_bytes+2
+    cmp #$15
+    bne no
+    clc
+    rts
+.no:
+    sec
+    rts
+.endproc
+
+.proc print_flash_id
+    lda flash_id_bytes
+    jsr print_hex
+    lda flash_id_bytes+1
+    jsr print_hex
+    lda flash_id_bytes+2
+    jmp print_hex
+.endproc
+
+; Waits until the flash isn't busy, for up to about 12 seconds (a 64K erase takes up to 2).
+.proc flash_wait
+    stz waitcount
+    stz waitcount+1
+.poll:
+    jsr spi_select
+    lda #$05                ; read status
+    jsr spi_xfer
+    lda #$00
+    jsr spi_xfer
+    pha
+    jsr spi_deselect
+    pla
+    and #$01
+    beq ready
+    wai                     ; about 1/60s
+    inc waitcount
+    bne poll
+    inc waitcount+1
+    lda waitcount+1
+    cmp #3
+    bcc poll
+    say("\rTHE FLASH STAYED BUSY.\r");
+    jmp abort
+.ready:
+    rts
+.endproc
+
+; Sends the command in A and the address in addr, leaving the flash selected. An erase or a program is checked with
+; check_allowed first, then sent after a write enable.
+.proc flash_command
+    sta cmd
+    cmp #$02                ; page program
+    beq write
+    cmp #$20                ; 4K erase
+    beq write
+    cmp #$d8                ; 64K erase
+    beq write
+    bra send
+.write:
+    jsr check_allowed
+    jsr spi_select
+    lda #$06                ; write enable
+    jsr spi_xfer
+.send:
+    jsr spi_select
+    lda cmd
+    jsr spi_xfer
+    lda addr+2
+    jsr spi_xfer
+    lda addr+1
+    jsr spi_xfer
+    lda addr
+    jsr spi_xfer
+    rts
+.endproc
+
+; Stops the tool before an erase or program (cmd) at addr that this mode may not do: normally only images 1 to 3,
+; $040000-$09FFFF; while installing only image 0, $020000-$03FFFF, and the header's sector, $000000-$000FFF, which
+; can't take a 64K erase.
+.proc check_allowed
+    lda install_mode
+    beq normal
+    lda addr+2
+    bne image0
+    lda cmd
+    cmp #$d8
+    beq refuse
+    lda addr+1
+    cmp #$10
+    bcs refuse
+    rts
+.image0:
+    cmp #$02
+    bcc refuse
+    cmp #$04
+    bcs refuse
+    rts
+.normal:
+    lda addr+2
+    cmp #$04
+    bcc refuse
+    cmp #$0a
+    bcs refuse
+    rts
+.refuse:
+    jsr spi_deselect
+    say("\rREFUSED: THAT WOULD CHANGE THE FLASH AT ");
+    jsr print_addr
+    say(", WHICH THIS MAY NOT. NOTHING WAS WRITTEN THERE.\r");
+    jmp abort
+.endproc
+
+.proc erase64
+    jsr flash_wait
+    lda #$d8
+    jsr flash_command
+    jsr spi_deselect
+    jmp flash_wait
+.endproc
+
+.proc erase4
+    jsr flash_wait
+    lda #$20
+    jsr flash_command
+    jsr spi_deselect
+    jmp flash_wait
+.endproc
+
+; Programs 256 bytes from (ptr) at addr, whose low byte is 0. The RAM bank is already set for ptr.
+.proc program_page
+    jsr flash_wait
+    lda #$02
+    jsr flash_command
+    ldy #0
+.:
+    lda (ptr), y
+    jsr spi_xfer
+    iny
+    bne -
+    jsr spi_deselect
+    jmp flash_wait
+.endproc
+
+; Starts reading at addr: read_byte for each byte, then spi_deselect.
+.proc read_begin
+    jsr flash_wait
+    lda #$03
+    jmp flash_command
+.endproc
+
+.proc read_byte
+    lda #$00
+    jmp spi_xfer
+.endproc
+
+; ---------------------------------------------------------------------------------------------------------------------
+; The buffer, in banked RAM.
+
+; Points ptr and the RAM bank at page `page` of the buffer.
+.proc buf_point
+    lda page
+    and #$1f
+    ora #$a0
+    sta ptr+1
+    stz ptr
+    lda page+1              ; the bank is page / 32
+    asl
+    asl
+    asl
+    sta tmp
+    lda page
+    lsr
+    lsr
+    lsr
+    lsr
+    lsr
+    ora tmp
+    clc
+    adc #BUF_BANK
+    sta RAM_BANK
+    rts
+.endproc
+
+; Moves page on, printing a dot every 4K. Carry clear while there are more of pages to go.
+.proc next_page
+    lda page
+    and #$0f
+    bne +no_dot
+    lda #$2e
+    jsr chrout
+.no_dot:
+    inc page
+    bne +compare
+    inc page+1
+.compare:
+    lda page
+    cmp pages
+    lda page+1
+    sbc pages+1
+    rts
+.endproc
+
+; Loads the file named in filename (A is its length) into the buffer, and checks it looks like a VERA bitstream:
+; 96K to 128K, starting with the sync word or a comment before it. Carry clear when it does.
+.proc load_file
+    ldx #<filename
+    ldy #>filename
+    jsr SETNAM
+    lda #1
+    ldx #8
+    ldy #2                  ; headerless
+    jsr SETLFS
+    lda #BUF_BANK
+    sta RAM_BANK
+    lda #0
+    ldx #$00
+    ldy #$a0
+    jsr LOAD
+    bcc loaded
+    lda saved_bank
+    sta RAM_BANK
+    say("COULDN'T LOAD IT.\r");
+    sec
+    rts
+
+.loaded:
+    stx ptr
+    sty ptr+1
+    ; pages = (bank - BUF_BANK) * 32 + (high - $a0), and one more for a part page
+    stz pages+1
+    lda RAM_BANK
+    sec
+    sbc #BUF_BANK
+    asl
+    rol pages+1
+    asl
+    rol pages+1
+    asl
+    rol pages+1
+    asl
+    rol pages+1
+    asl
+    rol pages+1
+    sta pages
+    lda ptr+1
+    sec
+    sbc #$a0
+    clc
+    adc pages
+    sta pages
+    bcc +counted
+    inc pages+1
+.counted:
+    lda ptr
+    beq whole
+    ; the rest of the last page is $ff, as the flash is when erased
+    ldy ptr
+    stz ptr
+    lda #$ff
+.:
+    sta (ptr), y
+    iny
+    bne -
+    inc pages
+    bne whole
+    inc pages+1
+.whole:
+    lda saved_bank
+    sta RAM_BANK
+
+    say("$");
+    lda pages+1
+    jsr print_hex
+    lda pages
+    jsr print_hex
+    say(" PAGES. ");
+
+    ; 96K to 128K: $0180 to $0200 pages
+    lda pages+1
+    cmp #1
+    beq check_low
+    cmp #2
+    bne bad_size
+    lda pages
+    beq size_ok
+    bra bad_size
+.check_low:
+    lda pages
+    cmp #$80
+    bcs size_ok
+.bad_size:
+    say("THAT'S NOT THE SIZE OF A VERA BITSTREAM (96K TO 128K).\r");
+    sec
+    rts
+
+.size_ok:
+    stz page
+    stz page+1
+    jsr buf_point
+    ldy #0
+    jsr sync_at
+    beq signature
+    lda (ptr)
+    cmp #$ff
+    bne bad_signature
+    ldy #1
+    lda (ptr), y
+    bne bad_signature
+    ldy #2
+.:
+    jsr sync_at
+    beq signature
+    iny
+    cpy #252
+    bne -
+.bad_signature:
+    lda saved_bank
+    sta RAM_BANK
+    say("IT DOESN'T START LIKE A VERA BITSTREAM.\r");
+    sec
+    rts
+.signature:
+    lda saved_bank
+    sta RAM_BANK
+    say("IT LOOKS LIKE A VERA BITSTREAM.\r");
+    clc
+    rts
+.endproc
+
+; Z set when the four bytes at (ptr),y are the sync word, 7E AA 99 7E. Keeps Y.
+.proc sync_at
+    lda (ptr), y
+    cmp #$7e
+    bne done
+    iny
+    lda (ptr), y
+    dey
+    cmp #$aa
+    bne done
+    iny
+    iny
+    lda (ptr), y
+    dey
+    dey
+    cmp #$99
+    bne done
+    iny
+    iny
+    iny
+    lda (ptr), y
+    dey
+    dey
+    dey
+    cmp #$7e
+.done:
+    rts
+.endproc
+
+; filename = VERAn.BIN for image
+.proc image_filename
+    ldx #0
+.:
+    lda image_name, x
+    sta filename, x
+    inx
+    cpx #@(ImageName.Length)
+    bne -
+    lda image
+    ora #$30
+    sta filename+4
+    rts
+.endproc
+
+; ---------------------------------------------------------------------------------------------------------------------
+; Writing a region.
+
+; Erases the 128K at base, writes pages of the buffer there, then checks it. Carry clear when it matches.
+.proc write_region
+    say("ERASING ");
+    stz addr
+    stz addr+1
+    lda base
+    sta addr+2
+    jsr erase64
+    lda #$2e
+    jsr chrout
+    inc addr+2
+    jsr erase64
+    lda #$2e
+    jsr chrout
+
+    say("\rWRITING ");
+    stz page
+    stz page+1
+.next:
+    jsr buf_point
+    stz addr
+    lda page
+    sta addr+1
+    lda base
+    clc
+    adc page+1
+    sta addr+2
+    jsr program_page
+    jsr next_page
+    bcc next
+
+    lda saved_bank
+    sta RAM_BANK
+    lda #13
+    jsr chrout
+    jmp verify_region
+.endproc
+
+; Reads the region at base back and compares it with the buffer. Carry clear when it matches.
+.proc verify_region
+    say("CHECKING ");
+    stz addr
+    stz addr+1
+    lda base
+    sta addr+2
+    jsr read_begin
+    stz page
+    stz page+1
+.next:
+    jsr buf_point
+    ldy #0
+.:
+    jsr read_byte
+    cmp (ptr), y
+    bne bad
+    iny
+    bne -
+    jsr next_page
+    bcc next
+
+    jsr spi_deselect
+    lda saved_bank
+    sta RAM_BANK
+    say("\rWRITTEN AND CHECKED.\r");
+    clc
+    rts
+.bad:
+    jsr spi_deselect
+    lda saved_bank
+    sta RAM_BANK
+    say("\rIT DOESN'T MATCH THE FILE, AT PAGE $");
+    lda page+1
+    jsr print_hex
+    lda page
+    jsr print_hex
+    lda #13
+    jsr chrout
+    sec
+    rts
+.endproc
+
+; ---------------------------------------------------------------------------------------------------------------------
+; JP1
+
+.proc close_jp1
+    jsr spi_begin
+.ask:
+    say("\rCLOSE JP1 ON VERA, THEN PRESS A KEY (STOP CANCELS).\r");
+    jsr wait_key
+    cmp #KEY_STOP
+    bne +go
+    jmp abort
+.go:
+    jsr flash_id
+    bcc found
+    say("THE FLASH DIDN'T ANSWER (ID ");
+    jsr print_flash_id
+    say("). IS JP1 CLOSED?\r");
+    jmp ask
+.found:
+    rts
+.endproc
+
+.proc open_jp1
+    jsr spi_end
+    say("\rOPEN JP1 ON VERA, THEN PRESS A KEY.\r");
+    jmp wait_key
+.endproc
+
+; ---------------------------------------------------------------------------------------------------------------------
+; Status
+
+; Reads 160 bytes at addr into pagebuf.
+.proc read_160
+    jsr read_begin
+    ldx #0
+.:
+    jsr read_byte
+    sta pagebuf, x
+    inx
+    cpx #160
+    bne -
+    jmp spi_deselect
+.endproc
+
+; What's at the start of pagebuf: A = 0 erased, 1 a bitstream, 2 something else.
+.proc classify
+    lda #<pagebuf
+    sta ptr
+    lda #>pagebuf
+    sta ptr+1
+    ldy #0
+    jsr sync_at
+    beq bitstream
+    lda pagebuf
+    cmp #$ff
+    bne other
+    lda pagebuf+1
+    beq bitstream           ; FF 00: a comment, then the bitstream
+    cmp #$ff
+    bne other
+    lda pagebuf+2
+    and pagebuf+3
+    cmp #$ff
+    bne other
+    lda #0
+    rts
+.bitstream:
+    lda #1
+    rts
+.other:
+    lda #2
+    rts
+.endproc
+
+; Carry clear when pagebuf's 160 bytes are the header. With A = 1, also when each byte is the header's or $ff, as a
+; header part written, or erased, is.
+.proc is_header
+    sta tmp
+    ldx #0
+.:
+    lda pagebuf, x
+    cmp header, x
+    beq +same
+    lda tmp
+    beq no
+    lda pagebuf, x
+    cmp #$ff
+    bne no
+.same:
+    inx
+    cpx #160
+    bne -
+    clc
+    rts
+.no:
+    sec
+    rts
+.endproc
+
+.proc status
+    jsr close_jp1
+    say("FLASH ID ");
+    jsr print_flash_id
+    say(", A W25Q16.\r$000000 ");
+    stz addr
+    stz addr+1
+    stz addr+2
+    jsr read_160
+    lda #0
+    jsr is_header
+    bcs not_header
+    say("THE HEADER: IMAGE 0 STARTS AT POWER ON AND RESET.\r");
+    jmp images
+.not_header:
+    jsr classify
+    cmp #1
+    bne +not_shipped
+    say("ONE BITSTREAM, AS SHIPPED, WITH NO HEADER. RUN I TO INSTALL.\r");
+    jmp images
+.not_shipped:
+    cmp #0
+    bne +other
+    say("ERASED! VERA WOULDN'T START.\r");
+    jmp images
+.other:
+    say("SOMETHING ELSE.\r");
+
+.images:
+    stz image
+.each_image:
+    say("IMAGE ");
+    jsr print_image
+    say(" ");
+    lda image
+    asl
+    clc
+    adc #2
+    sta addr+2
+    jsr print_addr
+    say(" ");
+    jsr read_160
+    jsr classify
+    cmp #1
+    bne +not_bitstream
+    say("A BITSTREAM\r");
+    jmp next
+.not_bitstream:
+    cmp #0
+    bne +something
+    say("EMPTY\r");
+    jmp next
+.something:
+    say("SOMETHING ELSE\r");
+.next:
+    inc image
+    lda image
+    cmp #4
+    bne each_image
+    jmp open_jp1
+.endproc
+
+; ---------------------------------------------------------------------------------------------------------------------
+; Back up
+
+.proc backup
+    jsr close_jp1
+    say("READING $000000-$01FFFF ");
+    stz addr
+    stz addr+1
+    stz addr+2
+    jsr read_begin
+    stz page
+    stz page+1
+    stz pages
+    lda #$02
+    sta pages+1
+.next:
+    jsr buf_point
+    ldy #0
+.:
+    jsr read_byte
+    sta (ptr), y
+    iny
+    bne -
+    jsr next_page
+    bcc next
+    jsr spi_deselect
+    lda saved_bank
+    sta RAM_BANK
+    jsr open_jp1
+
+    say("\rSAVING VERABAK.BIN ");
+    lda #@(BackupName.Length)
+    ldx #<backup_name
+    ldy #>backup_name
+    jsr SETNAM
+    lda #2
+    ldx #8
+    ldy #2
+    jsr SETLFS
+    jsr OPEN
+    bcs failed
+    ldx #2
+    jsr CHKOUT
+    bcs failed_close
+    stz page
+    stz page+1
+.save:
+    jsr buf_point
+    ldy #0
+.:
+    lda (ptr), y
+    sta pagebuf, y
+    iny
+    bne -
+    lda saved_bank
+    sta RAM_BANK
+.:
+    lda pagebuf, y
+    jsr CHROUT
+    iny
+    bne -
+    inc page
+    bne +compare
+    inc page+1
+.compare:
+    lda page
+    cmp pages
+    lda page+1
+    sbc pages+1
+    bcc save
+    jsr CLRCHN
+    lda #2
+    jsr CLOSE
+    jsr READST
+    and #%10000011          ; error, or a time out
+    bne failed
+    say("SAVED.\r");
+    rts
+.failed_close:
+    jsr CLRCHN
+    lda #2
+    jsr CLOSE
+.failed:
+    jsr CLRCHN
+    say("COULDN'T SAVE IT.\r");
+    jmp abort
+.endproc
+
+; ---------------------------------------------------------------------------------------------------------------------
+; Images 1 to 3
+
+.proc write_image
+    jsr image_filename
+    say("\rLOADING VERA");
+    jsr print_image
+    say(".BIN: ");
+    lda #@(ImageName.Length)
+    jsr load_file
+    bcc +loaded
+    jmp abort
+.loaded:
+    jsr close_jp1
+    lda image
+    asl
+    clc
+    adc #2
+    sta base
+    stz addr
+    stz addr+1
+    sta addr+2
+    say("WRITE IT TO IMAGE ");
+    jsr print_image
+    say(" AT ");
+    jsr print_addr
+    say("?");
+    jsr ask_yes
+    bcc +go
+    jmp abort
+.go:
+    jsr write_region
+    bcc +written
+    jmp abort
+.written:
+    jsr open_jp1
+    say("\rDONE. R RESTARTS VERA FROM IT, AND RESET COMES BACK TO IMAGE 0.\r");
+    rts
+.endproc
+
+; ---------------------------------------------------------------------------------------------------------------------
+; Restart
+
+.proc restart
+    say("\rRESTART VERA FROM IMAGE (0-3)? ");
+.:
+    jsr wait_key
+    cmp #KEY_STOP
+    bne +not_stop
+    rts
+.not_stop:
+    cmp #$30
+    bcc -
+    cmp #$34
+    bcs -
+    jsr chrout
+    and #$03
+    sta image
+    say("\rIF IT'S EMPTY OR DOESN'T WORK, THE SCREEN STAYS BLANK: RESET COMES BACK TO IMAGE 0. PRESS A KEY.\r");
+    jsr wait_key
+
+    sei
+    lda image
+    ora #$80
+    sta VERA_CTRL
+    ; about half a second while VERA reloads, with no interrupts as VERA makes them
+    lda #12
+    sta tmp
+    ldx #0
+    ldy #0
+.wait:
+    dex
+    bne wait
+    dey
+    bne wait
+    dec tmp
+    bne wait
+    cli
+    jsr CINT
+    say("VERA RESTARTED FROM IMAGE ");
+    jsr print_image
+    lda #13
+    jmp chrout
+.endproc
+
+; ---------------------------------------------------------------------------------------------------------------------
+; Install: image 0 and the header
+
+.proc install
+    say("\rINSTALL WRITES VERA0.BIN AS IMAGE 0 AT $020000, THEN THE HEADER AT $000000.\r");
+    stz image
+    jsr image_filename
+    say("LOADING VERA0.BIN: ");
+    lda #@(ImageName.Length)
+    jsr load_file
+    bcc +loaded
+    jmp abort
+.loaded:
+    jsr close_jp1
+
+    ; what VERA starts from now
+    stz addr
+    stz addr+1
+    stz addr+2
+    jsr read_160
+    lda #1
+    jsr is_header
+    bcs not_header
+    say("THE HEADER IS THERE, OR PART OF IT: IT'LL BE WRITTEN AGAIN.\r");
+    jmp image0
+.not_header:
+    jsr classify
+    cmp #1
+    beq shipped
+    say("SOMETHING UNEXPECTED IS AT $000000, SO THIS STOPS HERE.\r");
+    jmp abort
+.shipped:
+    say("VERA STARTS FROM ONE BITSTREAM AT $000000, AS SHIPPED.\r");
+
+.image0:
+    say("WRITE VERA0.BIN TO IMAGE 0 AT $020000? VERA DOESN'T START FROM THERE YET, SO THIS IS SAFE.");
+    jsr ask_yes
+    bcc +go
+    jmp abort
+.go:
+    lda #1
+    sta install_mode
+    lda #$02
+    sta base
+    jsr write_region
+    bcc +written
+    jmp abort
+.written:
+    say("\rNOW THE HEADER AT $000000. ONCE ITS SECTOR IS ERASED, VERA WON'T START UNTIL THE HEADER IS WRITTEN. DON'T RESET OR TURN OFF UNTIL THIS SAYS DONE. GO?");
+    jsr ask_yes
+    bcc +write_header
+    jmp abort
+
+.write_header:
+    lda #1
+    sta danger
+    lda #3
+    sta retries
+.again:
+    stz addr
+    stz addr+1
+    stz addr+2
+    jsr erase4
+    lda #<header
+    sta ptr
+    lda #>header
+    sta ptr+1
+    jsr program_page
+
+    ; read it back, all 256 bytes: the header and the $ff after it
+    jsr read_begin
+    ldy #0
+.:
+    jsr read_byte
+    cmp header, y
+    bne bad
+    iny
+    bne -
+    jsr spi_deselect
+
+    stz danger
+    stz install_mode
+    say("HEADER WRITTEN AND CHECKED.\r");
+    jsr open_jp1
+    say("\rDONE. RESET THE X16 AND VERA STARTS IMAGE 0 THROUGH THE HEADER.\r");
+    rts
+
+.bad:
+    jsr spi_deselect
+    dec retries
+    beq +tried
+    jmp again
+.tried:
+    say("THE HEADER DIDN'T CHECK OUT AFTER 3 TRIES. DON'T RESET. PRESS A KEY TO TRY AGAIN.\r");
+    jsr wait_key
+    lda #3
+    sta retries
+    jmp again
+.endproc
+
+; ---------------------------------------------------------------------------------------------------------------------
+; Data
+
+.image_name:
+    BM.Petscii(ImageName, false);
+.backup_name:
+    BM.Petscii(BackupName, false);
+
+; The header and the rest of its page, as written to $000000. Power on, then images 0 to 3.
+.header:
+    header_entry(0x02);
+    header_entry(0x02);
+    header_entry(0x04);
+    header_entry(0x06);
+    header_entry(0x08);
+    for (var i = 0; i < 96; i++)
+    {
+    .byte $ff
+    }
