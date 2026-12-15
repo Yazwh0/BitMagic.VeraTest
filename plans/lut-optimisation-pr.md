@@ -25,6 +25,10 @@ LUTs.
 | Setup and hold errors | 0 | 0 | |
 | Write data hold against the W65C816S at 8 MHz | 4.57 ns | 4.21 ns | |
 
+The LUT4 count comes from synthesis and mapping, before placement, so it doesn't depend on the seed. The slices and
+timing come from place and route, which the seed does change, so both builds use the same one. To repeat them:
+`synth\synth.ps1 -Seed 1 -Vera <fpga folder>`.
+
 LSE moves logic between modules from one build to another, so the per-module figures don't add up exactly to the
 saving. The modules changed: composer -33, `video_composite` -16, `l0_renderer` -12, `l1_renderer` +13.
 
