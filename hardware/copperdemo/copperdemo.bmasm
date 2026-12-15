@@ -1,0 +1,536 @@
+import BM="bm.bmasm";
+
+// COPPERDEMO: needs a VERA with the copper (the VGA-only trial build, 48.0.199). Run it from BASIC and it returns to
+// the prompt with an Amiga-style copper screen behind the text:
+//   - a sunset: palette entry 6 (the screen's blue) a different colour on every line, dark blue at the top through
+//     purple and orange to gold
+//   - three shaded copper bars bouncing up and down over it
+//   - 8 sprites going round in a circle
+// Run it again to turn it all off.
+//
+// The copper list is at VRAM $1A000 (word address $6800): 525 words of POKE2 to palette entry 6, each "then wait for
+// the next line". There's no WAIT: the copper starts at the start of vertical blank, so word n is for display line
+// (480 + n) mod 525, and display line L is word L + 45. Each frame the interrupt handler puts the sunset back where
+// the bars were, and writes the bars' shades where they are now: 15 lines each, two writes a line (the colour's two
+// bytes, through DATA0 and DATA1 with an increment of 4). The sprite image is at VRAM $1AC00. BASIC's text screen
+// doesn't use $1A000-$1AFFF.
+//
+// The interrupt handler chains in front of the KERNAL's (CINV, $0314), and only does its work on VSYNC. It saves
+// and puts back CTRL, ADDR0 and ADDR1, so BASIC and the KERNAL never see it. It lives in the program's memory, so
+// turn it off (run it again) before loading something else.
+
+// a ball's pixel: 0 outside, then 1 at the edge to 15 at the middle
+int BallPixel(int x, int y)
+{
+    var d = Math.Sqrt((x - 7.5) * (x - 7.5) + (y - 7.5) * (y - 7.5));
+    return d > 7.8 ? 0 : Math.Min(15, 1 + (int)((7.8 - d) * 2));
+}
+
+BM.X16Header();
+    jmp main
+
+.const CTRL $9f25
+.const ADDR_L $9f20
+.const ADDR_M $9f21
+.const ADDR_H $9f22
+.const DATA0 $9f23
+.const ISR $9f27
+.const DC_VIDEO $9f29
+.const CINV $0314
+
+.const LIST_WORDS 525
+.const BARS 3
+.const BAR_LINES 15
+
+.segment ZP $22 $2f
+    .padvar ushort count
+    .padvar ushort line         ; set_line's display line
+    .padvar ushort offset       ; set_line's working
+    .padvar ushort sunset_lo_p  ; pointers into the sunset table for restoring
+    .padvar ushort sunset_hi_p
+.endsegment
+
+.segment BSS $0400 $0040
+    .padvar ushort old_cinv
+    .padvar byte frame
+    .padvar byte save_ctrl
+    .padvar byte save_l0
+    .padvar byte save_m0
+    .padvar byte save_h0
+    .padvar byte save_l1
+    .padvar byte save_m1
+    .padvar byte save_h1
+    .padvar byte[3] bar_y_lo    ; where each bar is now
+    .padvar byte[3] bar_y_hi
+.endsegment
+
+.proc main
+    ; installed already? then turn it all off
+    lda CINV
+    cmp #<irq
+    bne install
+    lda CINV+1
+    cmp #>irq
+    bne install
+    jmp uninstall
+
+.install:
+    sei
+
+    ; the copper list: 525 words of POKE2 palette entry 6, then wait for the next line. Word n is display line
+    ; (480 + n) mod 525: the first 45 are vertical blank (black), then lines 0-479, the sunset
+    stz CTRL
+    stz ADDR_L
+    lda #$a0
+    sta ADDR_M
+    lda #$11                ; $1A000, increment 1
+    sta ADDR_H
+    ldx #45
+.blank_word:
+    stz DATA0
+    stz DATA0
+    jsr list_word_end
+    dex
+    bne blank_word
+    lda #<sunset_lo
+    sta sunset_lo_p
+    lda #>sunset_lo
+    sta sunset_lo_p+1
+    lda #<sunset_hi
+    sta sunset_hi_p
+    lda #>sunset_hi
+    sta sunset_hi_p+1
+    lda #<480
+    sta count
+    lda #>480
+    sta count+1
+.sunset_word:
+    lda (sunset_lo_p)
+    sta DATA0
+    lda (sunset_hi_p)
+    sta DATA0
+    jsr list_word_end
+    inc sunset_lo_p
+    bne sunset_lo_ok
+    inc sunset_lo_p+1
+.sunset_lo_ok:
+    inc sunset_hi_p
+    bne sunset_hi_ok
+    inc sunset_hi_p+1
+.sunset_hi_ok:
+    lda count
+    bne sunset_count_low
+    dec count+1
+.sunset_count_low:
+    dec count
+    lda count
+    ora count+1
+    bne sunset_word
+
+    ; the sprite image, 16x16 4bpp, at $1AC00
+    stz ADDR_L
+    lda #$ac
+    sta ADDR_M
+    ldx #0
+.image_byte:
+    lda ball,x
+    sta DATA0
+    inx
+    cpx #128
+    bne image_byte
+
+    ; sprites 1-8, at $1FC08 on, and the bars, placed by the handler from now on
+    stz frame
+    ldx #BARS - 1
+.bar_start:
+    stz bar_y_lo,x
+    stz bar_y_hi,x
+    dex
+    bpl bar_start
+    jsr place_sprites
+
+    ; sprites on
+    lda DC_VIDEO
+    ora #$40
+    sta DC_VIDEO
+
+    ; the copper: list at word $6800, on (DCSEL 7). It starts at the next vertical blank
+    lda #$0e
+    sta CTRL
+    stz $9f2a
+    lda #$68
+    sta $9f2b
+    lda #$01
+    sta $9f29
+    stz CTRL
+
+    ; the interrupt handler, in front of the KERNAL's
+    lda CINV
+    sta old_cinv
+    lda CINV+1
+    sta old_cinv+1
+    lda #<irq
+    sta CINV
+    lda #>irq
+    sta CINV+1
+    cli
+    rts
+
+.uninstall:
+    sei
+    lda old_cinv
+    sta CINV
+    lda old_cinv+1
+    sta CINV+1
+
+    ; copper off
+    lda #$0e
+    sta CTRL
+    stz $9f29
+    stz CTRL
+
+    ; sprites 1-8 off: Z depth 0
+    lda #$0e                ; $1FC0E: sprite 1's byte 6, then every 8th
+    sta ADDR_L
+    lda #$fc
+    sta ADDR_M
+    lda #$41                ; increment 8, bank 1
+    sta ADDR_H
+    ldx #8
+.sprite_off:
+    stz DATA0
+    dex
+    bne sprite_off
+
+    ; palette entry 6 back to the KERNAL's blue, $00A
+    lda #$0c
+    sta ADDR_L
+    lda #$fa
+    sta ADDR_M
+    lda #$11
+    sta ADDR_H
+    lda #$0a
+    sta DATA0
+    stz DATA0
+    cli
+    rts
+.endproc
+
+; The interrupt handler: on VSYNC, move the copper bars and the sprites, then on to the KERNAL's handler
+.proc irq
+    lda ISR
+    and #$01
+    bne vsync
+    jmp (old_cinv)
+
+.vsync:
+    lda CTRL
+    sta save_ctrl
+    stz CTRL                ; ADDRSEL 0
+    lda ADDR_L
+    sta save_l0
+    lda ADDR_M
+    sta save_m0
+    lda ADDR_H
+    sta save_h0
+    lda #$01                ; ADDRSEL 1
+    sta CTRL
+    lda ADDR_L
+    sta save_l1
+    lda ADDR_M
+    sta save_m1
+    lda ADDR_H
+    sta save_h1
+    stz CTRL
+
+    inc frame
+    jsr move_bars
+    jsr place_sprites
+
+    lda #$01
+    sta CTRL
+    lda save_l1
+    sta ADDR_L
+    lda save_m1
+    sta ADDR_M
+    lda save_h1
+    sta ADDR_H
+    stz CTRL
+    lda save_l0
+    sta ADDR_L
+    lda save_m0
+    sta ADDR_M
+    lda save_h0
+    sta ADDR_H
+    lda save_ctrl
+    sta CTRL
+    jmp (old_cinv)
+.endproc
+
+; A copper list word's last two bytes: POKE2 to palette entry 6 ($1FA0C >> 1 = $FD06: $506 in bits 26:16), then
+; wait for the next line
+.proc list_word_end
+    lda #$06
+    sta DATA0
+    lda #$4d
+    sta DATA0
+    rts
+.endproc
+
+; Points ADDR0 at the low colour byte of display line `line`'s list word, and ADDR1 at the high one, both stepping 4
+; (a word) at a time
+.proc set_line
+    clc
+    lda line
+    adc #45
+    sta offset
+    lda line+1
+    adc #0
+    sta offset+1
+    asl offset
+    rol offset+1
+    asl offset
+    rol offset+1            ; (line + 45) * 4
+    stz CTRL
+    lda offset
+    sta ADDR_L
+    lda offset+1
+    clc
+    adc #$a0                ; + $1A000
+    sta ADDR_M
+    lda #$31                ; increment 4, bank 1
+    sta ADDR_H
+    lda #$01
+    sta CTRL
+    lda offset
+    ora #$01
+    sta ADDR_L
+    lda offset+1
+    clc
+    adc #$a0
+    sta ADDR_M
+    lda #$31
+    sta ADDR_H
+    stz CTRL
+    rts
+.endproc
+
+; The bars: put the sunset back where each was, then draw each where it is now, the last on top
+.proc move_bars
+    ldx #0
+.restore:
+    lda bar_y_lo,x
+    sta line
+    lda bar_y_hi,x
+    sta line+1
+    phx
+    jsr set_line
+    clc
+    lda #<sunset_lo
+    adc line
+    sta sunset_lo_p
+    lda #>sunset_lo
+    adc line+1
+    sta sunset_lo_p+1
+    clc
+    lda #<sunset_hi
+    adc line
+    sta sunset_hi_p
+    lda #>sunset_hi
+    adc line+1
+    sta sunset_hi_p+1
+    ldy #0
+.restore_line:
+    lda (sunset_lo_p),y
+    sta DATA0
+    lda (sunset_hi_p),y
+    sta DATA1
+    iny
+    cpy #BAR_LINES
+    bne restore_line
+    plx
+    inx
+    cpx #BARS
+    bne restore
+
+    ldx #0
+.draw:
+    ; where this bar is now: its own phase round the sine table
+    txa
+    asl
+    asl
+    asl
+    asl                     ; bar * 16
+    clc
+    adc frame
+    and #63
+    tay
+    lda bounce_lo,y
+    sta bar_y_lo,x
+    sta line
+    lda bounce_hi,y
+    sta bar_y_hi,x
+    sta line+1
+    phx
+    jsr set_line
+    plx
+    txa
+    asl
+    asl
+    asl
+    asl                     ; bar * 16: the bar's shades
+    tay
+    lda #BAR_LINES
+    sta count
+.draw_line:
+    lda bar_lo,y
+    sta DATA0
+    lda bar_hi,y
+    sta DATA1
+    iny
+    dec count
+    bne draw_line
+    inx
+    cpx #BARS
+    bne draw
+    rts
+.endproc
+
+; Sprites 1-8 round a circle, each 1/8 of the way on from the last: 8 attribute bytes each, from $1FC08
+.proc place_sprites
+    lda #$08
+    sta ADDR_L
+    lda #$fc
+    sta ADDR_M
+    lda #$11                ; increment 1, bank 1
+    sta ADDR_H
+    ldy #0
+.sprite:
+    tya
+    asl
+    asl
+    asl                     ; sprite * 8
+    clc
+    adc frame
+    and #63
+    tax
+    lda #$60                ; image at $1AC00: address bits 12:5 = $60, 16:13 = $D, 4bpp
+    sta DATA0
+    lda #$0d
+    sta DATA0
+    lda circle_x_lo,x
+    sta DATA0
+    lda circle_x_hi,x
+    sta DATA0
+    lda circle_y_lo,x
+    sta DATA0
+    lda circle_y_hi,x
+    sta DATA0
+    lda #$0c                ; Z depth 3, in front of everything
+    sta DATA0
+    tya
+    ora #$50                ; 16x16, palette offset: the sprite's number
+    sta DATA0
+    iny
+    cpy #8
+    bne sprite
+    rts
+.endproc
+
+// The sunset, line by line: dark blue at the top, through purple and red to orange, gold at the horizon (line 400),
+// then back down to dark red. 12-bit colours, $0RGB, dithered a line at a time.
+int Sunset(int line)
+{
+    (double, double, double)[] stops = { (0, 0, 3), (4, 0, 7), (10, 1, 6), (15, 4, 2), (15, 10, 0), (15, 14, 4), (6, 1, 1) };
+    int[] at = { 0, 110, 220, 310, 370, 400, 479 };
+    var i = 0;
+    while (i < at.Length - 2 && line > at[i + 1]) i++;
+    var f = (line - at[i]) / (double)(at[i + 1] - at[i]);
+    var (r0, g0, b0) = stops[i]; var (r1, g1, b1) = stops[i + 1];
+    var dither = new[] { -0.375, 0.125, -0.125, 0.375 }[line & 3];   // ordered dither down the lines hides the 12-bit steps
+    int Mix(double a, double b) => Math.Clamp((int)Math.Round(a + (b - a) * f + dither), 0, 15);
+    return (Mix(r0, r1) << 8) | (Mix(g0, g1) << 4) | Mix(b0, b1);
+}
+
+// A copper bar's shade, line 0-14 of bar 0-2: dark at the edges, white-hot in the middle
+int Bar(int bar, int line)
+{
+    var t = 1 - Math.Abs(line - 7) / 7.5;                     // 0 at the edges, 1 in the middle
+    var hue = new (double, double, double)[] { (15, 2, 2), (2, 15, 4), (4, 6, 15) }[bar];
+    var glow = t * t * t;                                      // white only right in the middle
+    int C(double c) => Math.Min(15, (int)Math.Round(c * t + (15 - c * t) * glow * 0.7));
+    return (C(hue.Item1) << 8) | (C(hue.Item2) << 4) | C(hue.Item3);
+}
+
+.sunset_lo:
+for (var i = 0; i < 480; i++)
+{
+    .byte @(Sunset(i) & 0xff)
+}
+.sunset_hi:
+for (var i = 0; i < 480; i++)
+{
+    .byte @(Sunset(i) >> 8)
+}
+
+// the bars' shades: 16 bytes a bar (15 used)
+.bar_lo:
+for (var b = 0; b < 3; b++)
+{
+    for (var i = 0; i < 16; i++)
+    {
+        .byte @(Bar(b, Math.Min(i, 14)) & 0xff)
+    }
+}
+.bar_hi:
+for (var b = 0; b < 3; b++)
+{
+    for (var i = 0; i < 16; i++)
+    {
+        .byte @(Bar(b, Math.Min(i, 14)) >> 8)
+    }
+}
+
+// the bars bounce: a line, 0-464, round 64 steps (a bounce, like a ball: |sine|)
+.bounce_lo:
+for (var i = 0; i < 64; i++)
+{
+    .byte @((440 - (int)Math.Round(380 * Math.Abs(Math.Sin(i * Math.PI / 64)))) & 0xff)
+}
+.bounce_hi:
+for (var i = 0; i < 64; i++)
+{
+    .byte @((440 - (int)Math.Round(380 * Math.Abs(Math.Sin(i * Math.PI / 64)))) >> 8)
+}
+
+// the circle: centre (312, 232), 150 across and 120 down
+.circle_x_lo:
+for (var i = 0; i < 64; i++)
+{
+    .byte @((312 + (int)Math.Round(150 * Math.Cos(i * Math.PI / 32))) & 0xff)
+}
+.circle_x_hi:
+for (var i = 0; i < 64; i++)
+{
+    .byte @((312 + (int)Math.Round(150 * Math.Cos(i * Math.PI / 32))) >> 8)
+}
+.circle_y_lo:
+for (var i = 0; i < 64; i++)
+{
+    .byte @((232 + (int)Math.Round(120 * Math.Sin(i * Math.PI / 32))) & 0xff)
+}
+.circle_y_hi:
+for (var i = 0; i < 64; i++)
+{
+    .byte @((232 + (int)Math.Round(120 * Math.Sin(i * Math.PI / 32))) >> 8)
+}
+
+// a ball, 16x16 4bpp: colours 1-15 from the edge in, so each sprite's palette offset gives it its own colours
+.ball:
+for (var y = 0; y < 16; y++)
+{
+    for (var x = 0; x < 16; x += 2)
+    {
+        .byte @((BallPixel(x, y) << 4) | BallPixel(x + 1, y))
+    }
+}

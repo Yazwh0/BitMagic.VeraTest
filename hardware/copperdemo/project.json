@@ -1,0 +1,5 @@
+{
+  "source": "copperdemo.bmasm",
+  "outputFolder": "app",
+  "compileOptions": { "binFolder": "bin", "rebuild": true }
+}

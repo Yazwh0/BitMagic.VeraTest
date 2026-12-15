@@ -1,0 +1,471 @@
+import BM="bm.bmasm";
+
+// COPPERBARS: needs a VERA with the copper (the VGA-only trial build, 48.0.199). The same show as COPPERDEMO (a
+// sunset behind the text, three bouncing copper bars, 8 sprites going round), but with nothing left running on the
+// CPU: it writes 50 frames of copper lists into VRAM, starts the copper and returns to BASIC. From then on VERA runs
+// it all by itself. NEW and LOAD are safe. Run it again to turn it off.
+//
+// Each frame's list is 543 words, one after another from VRAM $00000 (108,600 bytes, to $1A837):
+//   8 x 2  POKE2 sprites 1-8's X and Y
+//   1      MOVE to DCSEL 7's $9F2A and $9F2B: the next frame's list, which the copper starts at the next frame
+//   45     POKE2 palette entry 6, black, then wait for the next line: vertical blank, lines 480-524
+//   480    POKE2 palette entry 6, then wait for the next line: lines 0-479, the sunset with the bars over it
+//   1      END
+// The last frame's list points back at the first. The ball image is at VRAM $1F800. BASIC's text screen doesn't use
+// $00000-$1AFFF, but a bitmap SCREEN mode would.
+
+// The sunset, line by line: dark blue at the top, through purple and red to orange, gold at the horizon (line 400),
+// then back down to dark red. 12-bit colours, $0RGB, dithered a line at a time.
+int Sunset(int line)
+{
+    (double, double, double)[] stops = { (0, 0, 3), (4, 0, 7), (10, 1, 6), (15, 4, 2), (15, 10, 0), (15, 14, 4), (6, 1, 1) };
+    int[] at = { 0, 110, 220, 310, 370, 400, 479 };
+    var i = 0;
+    while (i < at.Length - 2 && line > at[i + 1]) i++;
+    var f = (line - at[i]) / (double)(at[i + 1] - at[i]);
+    var (r0, g0, b0) = stops[i]; var (r1, g1, b1) = stops[i + 1];
+    var dither = new[] { -0.375, 0.125, -0.125, 0.375 }[line & 3];
+    int Mix(double a, double b) => Math.Clamp((int)Math.Round(a + (b - a) * f + dither), 0, 15);
+    return (Mix(r0, r1) << 8) | (Mix(g0, g1) << 4) | Mix(b0, b1);
+}
+
+// A copper bar's shade, line 0-14 of bar 0-2: dark at the edges, white-hot in the middle
+int Bar(int bar, int line)
+{
+    var t = 1 - Math.Abs(line - 7) / 7.5;
+    var hue = new (double, double, double)[] { (15, 2, 2), (2, 15, 4), (4, 6, 15) }[bar];
+    var glow = t * t * t;
+    int C(double c) => Math.Min(15, (int)Math.Round(c * t + (15 - c * t) * glow * 0.7));
+    return (C(hue.Item1) << 8) | (C(hue.Item2) << 4) | C(hue.Item3);
+}
+
+// a ball's pixel: 0 outside, then 1 at the edge to 15 at the middle
+int BallPixel(int x, int y)
+{
+    var d = Math.Sqrt((x - 7.5) * (x - 7.5) + (y - 7.5) * (y - 7.5));
+    return d > 7.8 ? 0 : Math.Min(15, 1 + (int)((7.8 - d) * 2));
+}
+
+const int FRAMES = 50;
+const int FRAME_WORDS = 543;
+
+// bar b's top line in frame f: bouncing like a ball, each a third of a bounce behind the last
+int BarY(int f, int b) => 440 - (int)Math.Round(380 * Math.Abs(Math.Sin(Math.PI * (f + b * FRAMES / 3.0) / FRAMES)));
+// sprite s (0-7) in frame f: round a circle, 1/8 of the way apart
+int BallX(int f, int s) => 312 + (int)Math.Round(150 * Math.Cos(2 * Math.PI * (f / (double)FRAMES + s / 8.0)));
+int BallY(int f, int s) => 232 + (int)Math.Round(120 * Math.Sin(2 * Math.PI * (f / (double)FRAMES + s / 8.0)));
+// the MOVE that points the copper at frame f's list: $9F2A (register 61) and $9F2B (62)
+uint NextMove(int f) { var w = (uint)(f * FRAME_WORDS); return (61u << 22) | ((w & 0xff) << 14) | (62u << 8) | (w >> 8); }
+
+BM.X16Header();
+    jmp main
+
+.const CTRL $9f25
+.const ADDR_L $9f20
+.const ADDR_M $9f21
+.const ADDR_H $9f22
+.const DATA0 $9f23
+.const DC_VIDEO $9f29
+
+.const FRAMES 50
+.const BUF_LO $6000         ; a frame's colours while it's made, 480 bytes each
+.const BUF_HI $6200
+
+.segment ZP $22 $2f
+    .padvar ushort src
+    .padvar ushort dst
+    .padvar ushort sprite_p     ; into sprite_xy
+    .padvar ushort next_p       ; into next_move
+    .padvar ushort count
+.endsegment
+
+.segment BSS $0400 $0010
+    .padvar byte frame
+    .padvar byte bar
+.endsegment
+
+.proc main
+    ; on already? then turn it off
+    lda #$0e                ; DCSEL 7
+    sta CTRL
+    lda $9f29
+    and #$01
+    beq start
+    jmp turn_off
+
+.start:
+    stz CTRL
+    sei
+
+    ; the frames' lists, from VRAM $00000
+    stz ADDR_L
+    stz ADDR_M
+    lda #$10                ; increment 1, bank 0
+    sta ADDR_H
+    lda #<sprite_xy
+    sta sprite_p
+    lda #>sprite_xy
+    sta sprite_p+1
+    lda #<next_move
+    sta next_p
+    lda #>next_move
+    sta next_p+1
+    stz frame
+.frame_list:
+    jsr make_frame
+    inc frame
+    lda frame
+    cmp #FRAMES
+    bne frame_list
+
+    ; the ball image, 16x16 4bpp, at $1F800
+    stz ADDR_L
+    lda #$f8
+    sta ADDR_M
+    lda #$11
+    sta ADDR_H
+    ldx #0
+.image_byte:
+    lda ball,x
+    sta DATA0
+    inx
+    cpx #128
+    bne image_byte
+
+    ; sprites 1-8: image, Z depth and size; the copper sets where they are
+    lda #$08
+    sta ADDR_L
+    lda #$fc
+    sta ADDR_M
+    ldy #0
+.sprite:
+    lda #$c0                ; image at $1F800: address bits 12:5 = $C0, 16:13 = $F, 4bpp
+    sta DATA0
+    lda #$0f
+    sta DATA0
+    stz DATA0               ; X and Y: the copper's
+    stz DATA0
+    stz DATA0
+    stz DATA0
+    lda #$0c                ; Z depth 3, in front of everything
+    sta DATA0
+    tya
+    ora #$50                ; 16x16, palette offset: the sprite's number
+    sta DATA0
+    iny
+    cpy #8
+    bne sprite
+
+    ; sprites on
+    lda DC_VIDEO
+    ora #$40
+    sta DC_VIDEO
+
+    ; the copper: frame 0's list, at word 0, on
+    lda #$0e
+    sta CTRL
+    stz $9f2a
+    stz $9f2b
+    lda #$01
+    sta $9f29
+    stz CTRL
+    cli
+    rts
+
+.turn_off:
+    stz $9f29               ; copper off (DCSEL 7)
+    stz CTRL
+    sei
+    lda #$0e                ; sprites 1-8 off: Z depth 0, at $1FC0E on, every 8th
+    sta ADDR_L
+    lda #$fc
+    sta ADDR_M
+    lda #$41
+    sta ADDR_H
+    ldx #8
+.sprite_off:
+    stz DATA0
+    dex
+    bne sprite_off
+    lda #$0c                ; palette entry 6 back to the KERNAL's blue, $00A
+    sta ADDR_L
+    lda #$fa
+    sta ADDR_M
+    lda #$11
+    sta ADDR_H
+    lda #$0a
+    sta DATA0
+    stz DATA0
+    cli
+    rts
+.endproc
+
+; One frame's list, written through DATA0 where ADDR0 is
+.proc make_frame
+    ; sprites 1-8's X and Y: POKE2 to $1FC00 + 8s + 2 and + 4 ($600 + 4s + 1 and + 2 in bits 26:16)
+    ldx #4 + 1
+.sprite:
+    ldy #0
+    lda (sprite_p),y
+    sta DATA0
+    iny
+    lda (sprite_p),y
+    sta DATA0
+    stx DATA0
+    lda #$46
+    sta DATA0
+    inx
+    iny
+    lda (sprite_p),y
+    sta DATA0
+    iny
+    lda (sprite_p),y
+    sta DATA0
+    stx DATA0
+    lda #$46
+    sta DATA0
+    inx
+    inx
+    inx
+    clc
+    lda sprite_p
+    adc #4
+    sta sprite_p
+    bcc sprite_p_ok
+    inc sprite_p+1
+.sprite_p_ok:
+    cpx #4 * 9 + 1
+    bne sprite
+
+    ; the next frame's list
+    ldy #0
+.move_byte:
+    lda (next_p),y
+    sta DATA0
+    iny
+    cpy #4
+    bne move_byte
+    clc
+    lda next_p
+    adc #4
+    sta next_p
+    bcc next_p_ok
+    inc next_p+1
+.next_p_ok:
+
+    ; vertical blank: 45 lines of black
+    ldx #45
+.blank:
+    stz DATA0
+    stz DATA0
+    jsr word_end
+    dex
+    bne blank
+
+    ; the colours: the sunset, then the bars over it
+    lda #<sunset_lo
+    ldx #>sunset_lo
+    ldy #>BUF_LO
+    jsr copy_480
+    lda #<sunset_hi
+    ldx #>sunset_hi
+    ldy #>BUF_HI
+    jsr copy_480
+    stz bar
+.bar:
+    lda frame               ; bar_y index: frame * 3 + bar
+    asl
+    clc
+    adc frame
+    adc bar
+    tax
+    clc
+    lda bar_y_lo,x
+    adc #<BUF_LO
+    sta dst
+    lda bar_y_hi,x
+    adc #>BUF_LO
+    sta dst+1
+    lda bar
+    asl
+    asl
+    asl
+    asl
+    tax                     ; bar * 16: its shades
+    ldy #0
+.bar_lo_line:
+    lda bar_lo,x
+    sta (dst),y
+    inx
+    iny
+    cpy #15
+    bne bar_lo_line
+    lda dst+1               ; BUF_HI is $200 on
+    clc
+    adc #2
+    sta dst+1
+    txa
+    sec
+    sbc #15
+    tax
+    ldy #0
+.bar_hi_line:
+    lda bar_hi,x
+    sta (dst),y
+    inx
+    iny
+    cpy #15
+    bne bar_hi_line
+    inc bar
+    lda bar
+    cmp #3
+    bne bar
+
+    ; the 480 lines
+    lda #<BUF_LO
+    sta src
+    lda #>BUF_LO
+    sta src+1
+    lda #<480
+    sta count
+    lda #>480
+    sta count+1
+.line:
+    lda (src)
+    sta DATA0
+    inc src+1               ; BUF_HI: $200 on
+    inc src+1
+    lda (src)
+    sta DATA0
+    dec src+1
+    dec src+1
+    jsr word_end
+    inc src
+    bne src_ok
+    inc src+1
+.src_ok:
+    lda count
+    bne count_low
+    dec count+1
+.count_low:
+    dec count
+    lda count
+    ora count+1
+    bne line
+
+    ; END
+    stz DATA0
+    stz DATA0
+    stz DATA0
+    lda #$a0
+    sta DATA0
+    rts
+.endproc
+
+; A list word's last two bytes: POKE2 to palette entry 6 ($1FA0C >> 1 = $FD06: $506 in bits 26:16), then wait for
+; the next line
+.proc word_end
+    lda #$06
+    sta DATA0
+    lda #$4d
+    sta DATA0
+    rts
+.endproc
+
+; Copies 480 bytes from A (low) and X (high) to page Y
+.proc copy_480
+    sta src
+    stx src+1
+    stz dst
+    sty dst+1
+    ldy #0
+.first:
+    lda (src),y
+    sta (dst),y
+    iny
+    bne first
+    inc src+1
+    inc dst+1
+.rest:
+    lda (src),y
+    sta (dst),y
+    iny
+    cpy #480 - 256
+    bne rest
+    rts
+.endproc
+
+.sunset_lo:
+for (var i = 0; i < 480; i++)
+{
+    .byte @(Sunset(i) & 0xff)
+}
+.sunset_hi:
+for (var i = 0; i < 480; i++)
+{
+    .byte @(Sunset(i) >> 8)
+}
+
+// the bars' shades: 16 bytes a bar (15 used)
+.bar_lo:
+for (var b = 0; b < 3; b++)
+{
+    for (var i = 0; i < 16; i++)
+    {
+        .byte @(Bar(b, Math.Min(i, 14)) & 0xff)
+    }
+}
+.bar_hi:
+for (var b = 0; b < 3; b++)
+{
+    for (var i = 0; i < 16; i++)
+    {
+        .byte @(Bar(b, Math.Min(i, 14)) >> 8)
+    }
+}
+
+// the bars' top lines, frame by frame: frame * 3 + bar
+.bar_y_lo:
+for (var f = 0; f < FRAMES; f++)
+{
+    for (var b = 0; b < 3; b++)
+    {
+        .byte @(BarY(f, b) & 0xff)
+    }
+}
+.bar_y_hi:
+for (var f = 0; f < FRAMES; f++)
+{
+    for (var b = 0; b < 3; b++)
+    {
+        .byte @(BarY(f, b) >> 8)
+    }
+}
+
+// the sprites, frame by frame: X low, X high, Y low, Y high for each of the 8
+.sprite_xy:
+for (var f = 0; f < FRAMES; f++)
+{
+    for (var s = 0; s < 8; s++)
+    {
+        .byte @(BallX(f, s) & 0xff), @(BallX(f, s) >> 8), @(BallY(f, s) & 0xff), @(BallY(f, s) >> 8)
+    }
+}
+
+// each frame's MOVE to the next frame's list, the last back to the first
+.next_move:
+for (var f = 0; f < FRAMES; f++)
+{
+    var m = NextMove((f + 1) % FRAMES);
+    .byte @(m & 0xff), @((m >> 8) & 0xff), @((m >> 16) & 0xff), @(m >> 24)
+}
+
+// a ball, 16x16 4bpp: colours 1-15 from the edge in, so each sprite's palette offset gives it its own colours
+.ball:
+for (var y = 0; y < 16; y++)
+{
+    for (var x = 0; x < 16; x += 2)
+    {
+        .byte @((BallPixel(x, y) << 4) | BallPixel(x + 1, y))
+    }
+}
