@@ -1,0 +1,5 @@
+{
+  "source": "coppersky.bmasm",
+  "outputFolder": "app",
+  "compileOptions": { "binFolder": "bin", "rebuild": true }
+}
