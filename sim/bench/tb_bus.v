@@ -17,7 +17,10 @@ module tb_bus(
     output wire [3:0] vga_g,
     output wire [3:0] vga_b,
     output wire       vga_hsync,
-    output wire       vga_vsync);
+    output wire       vga_vsync,
+    output wire       audio_lrck,
+    output wire       audio_bck,
+    output wire       audio_data);
 
     wire [7:0] extbus_d = d_oe ? d_wr : 8'bZ;
     assign d_rd = extbus_d;
@@ -39,8 +42,8 @@ module tb_bus(
         .spi_mosi(),
         .spi_miso(1'b1),
         .spi_ssel_n_sd(),
-        .audio_lrck(),
-        .audio_bck(),
-        .audio_data());
+        .audio_lrck(audio_lrck),
+        .audio_bck(audio_bck),
+        .audio_data(audio_data));
 
 endmodule

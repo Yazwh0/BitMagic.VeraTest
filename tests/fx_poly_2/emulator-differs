@@ -1,0 +1,1 @@
+polygon mode with cache fill and one-byte cycling: a DATA1 write then read gives a different byte

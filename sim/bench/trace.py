@@ -122,7 +122,7 @@ def main():
             lines.append(f"r {address:04X}         # ${pc:04X}")
         accesses += 1
 
-    lines += [f"at {end_clock - start_clock}", "frame frame.ppm"]
+    lines += [f"at {end_clock - start_clock}", "frame frame.ppm", "audio audio.txt", "reads reads.txt"]
     with open(out, "w", newline="\n") as f:
         f.write("\n".join(lines) + "\n")
 

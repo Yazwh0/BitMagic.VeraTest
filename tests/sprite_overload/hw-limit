@@ -1,0 +1,2 @@
+Sprites over VERA's 798 clock render time on a line: the emulator's sprite timing is approximate
+VERA as designed: the sprite renderer stops where it is when the line's time runs out

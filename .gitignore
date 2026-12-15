@@ -21,3 +21,7 @@ hardware/veraflash/test/out/
 hardware/veraflash/test/sd/
 # BitMagic from ./setup.sh
 tools/bitmagic/
+baselines/
+tests/*/audio.txt
+tests/*/reads.txt
+tests/*/video.txt

@@ -15,6 +15,12 @@
 //                         is on that cycle. It's an error if that cycle has already gone
 //   vsync                 idle until vsync starts
 //   frame <file.ppm>      idle until the next whole frame has been drawn, and write it (640x480, 4 bits a channel)
+//   video <file> <clocks> record VERA's video pins (RGB, or luma, chroma and sync in the composite modes) for that
+//                         many clocks, and write a hash of each 3,200 clocks (two NTSC lines), one a line. For
+//                         comparing one VERA with another where there's no VGA frame to capture
+//   reads <file>          write the value of every read made so far, checked or not, one a line
+//   audio <file>          write the audio VERA has sent since the start: one line per I2S word, "L" or "R" and the
+//                         word in hex. For comparing one VERA's audio with another's
 //   vram <file>           load 128K of VRAM, and the palette and sprite attributes from it, straight into the RTL
 //   poke <file>           set state that can't be reached over the bus: lines of 'fx_cache <hex>', 'fx_accumulator <hex>'
 //   signal <name> <value> check a signal inside VERA (hex), e.g. 'signal fpga_boot_image_r 2'. A mismatch is a failure,
@@ -69,8 +75,63 @@ static bool capturing = false;
 static bool captureArmed = false;
 static std::vector<uint16_t> frame;
 
+// audio capture: VERA's I2S output, decoded on each rising edge of BCK into words, a word ending when LRCK changes
+static bool bckPrev = false, lrckPrev = false;
+static uint64_t audioShift = 0;
+static int audioBits = 0;
+static std::vector<std::pair<bool, uint64_t>> audioWords;
+
+// every read the script made, checked or not, for comparing one VERA with another (reads, below)
+static std::vector<std::pair<uint16_t, uint8_t>> readLog;
+
+static void captureAudio()
+{
+    bool bck = tb->audio_bck;
+    if (bck && !bckPrev)
+    {
+        bool lrck = tb->audio_lrck;
+        if (lrck != lrckPrev && audioBits)
+        {
+            audioWords.push_back({lrckPrev, audioShift});
+            audioShift = 0;
+            audioBits = 0;
+        }
+        lrckPrev = lrck;
+        if (audioBits < 32)     // the sample is at the start of the word (a 0, then 24 bits), the rest is padding
+            audioShift = (audioShift << 1) | (tb->audio_data & 1);
+        audioBits++;
+    }
+    bckPrev = bck;
+}
+
+// video pin capture, hashed (FNV-1a) a block at a time
+static bool videoCapturing = false;
+static uint64_t videoClocks = 0, videoHash = 0;
+static std::vector<uint64_t> videoHashes;
+
+static void captureVideo()
+{
+    if (!videoCapturing)
+        return;
+    if (videoClocks % 3200 == 0)
+    {
+        if (videoClocks)
+            videoHashes.push_back(videoHash);
+        videoHash = 1469598103934665603ull;
+    }
+    uint32_t pins = (tb->vga_r << 10) | (tb->vga_g << 6) | (tb->vga_b << 2) | (tb->vga_hsync << 1) | tb->vga_vsync;
+    for (int i = 0; i < 2; i++)
+    {
+        videoHash ^= (pins >> (8 * i)) & 0xFF;
+        videoHash *= 1099511628211ull;
+    }
+    videoClocks++;
+}
+
 static void onPosedge()
 {
+    captureAudio();
+    captureVideo();
     bool vsync = tb->vga_vsync;
     bool vsyncStart = vsyncPrev && !vsync;
     vsyncPrev = vsync;
@@ -273,6 +334,7 @@ static void run(const std::string& script)
         else if (cmd == "r")
         {
             uint8_t v = access(false, regOf(a), 0);
+            readLog.push_back({(uint16_t)std::stoul(a, nullptr, 16), v});
             if (!b.empty() && b != "?" && v != std::stoul(b, nullptr, 16))
             {
                 printf("%s:%d: read %s gave %02X, expected %s\n", script.c_str(), lineNumber, a.c_str(), v, b.c_str());
@@ -325,6 +387,43 @@ static void run(const std::string& script)
                     throw std::runtime_error(script + ":" + std::to_string(lineNumber) + ": no vsync, is the video output on?");
             writeFrame(resolve(base, a));
             printf("wrote %s\n", resolve(base, a).c_str());
+        }
+        else if (cmd == "video")
+        {
+            uint64_t clocks = std::stoull(b);
+            videoCapturing = true;
+            videoClocks = 0;
+            videoHashes.clear();
+            while (videoClocks < clocks)
+                idleCycle();
+            videoCapturing = false;
+            videoHashes.push_back(videoHash);
+            FILE *f = fopen(resolve(base, a).c_str(), "w");
+            if (!f)
+                throw std::runtime_error("can't write " + resolve(base, a));
+            for (auto h : videoHashes)
+                fprintf(f, "%016llx\n", (unsigned long long)h);
+            fclose(f);
+            printf("wrote %s (%zu blocks)\n", resolve(base, a).c_str(), videoHashes.size());
+        }
+        else if (cmd == "reads")
+        {
+            FILE *f = fopen(resolve(base, a).c_str(), "w");
+            if (!f)
+                throw std::runtime_error("can't write " + resolve(base, a));
+            for (auto &r : readLog)
+                fprintf(f, "%04X %02X\n", r.first, r.second);
+            fclose(f);
+        }
+        else if (cmd == "audio")
+        {
+            FILE *f = fopen(resolve(base, a).c_str(), "w");
+            if (!f)
+                throw std::runtime_error("can't write " + resolve(base, a));
+            for (auto &w : audioWords)
+                fprintf(f, "%c %llx\n", w.first ? 'R' : 'L', (unsigned long long)w.second);
+            fclose(f);
+            printf("wrote %s (%zu words)\n", resolve(base, a).c_str(), audioWords.size());
         }
         else if (cmd == "vram")
             loadVram(resolve(base, a));

@@ -27,8 +27,13 @@ if [ ! -f "$YOSYS_CELLS" ]; then
     exit 2
 fi
 
-# rebuild when anything in VERA, the models or the bench is newer than the last build
-if [ ! -x obj_bus/Vtb_bus ] || [ -n "$(find $VERA $MODELS tb_bus.v bus.cpp -newer obj_bus/Vtb_bus \( -name '*.v' -o -name '*.cpp' \) 2>/dev/null)" ]; then
+# rebuild when anything in VERA, the models or the bench is newer than the last build, or when VERA is another
+# commit (switching commits back and forth can leave files older than the build)
+vera_rev="$(git -C ../../vera rev-parse HEAD 2>/dev/null) $(git -C ../../vera status --porcelain 2>/dev/null | md5sum | cut -c1-8)"
+if [ ! -x obj_bus/Vtb_bus ] || [ "$(cat obj_bus/.vera_rev 2>/dev/null)" != "$vera_rev" ] || \
+   [ -n "$(find $VERA $MODELS tb_bus.v bus.cpp -newer obj_bus/Vtb_bus \( -name '*.v' -o -name '*.cpp' \) 2>/dev/null)" ]; then
+    # from clean: Verilator's incremental build has mixed old and new objects after switching VERA commits
+    rm -rf obj_bus
     sed -n '/^module SB_MAC16/,/^endmodule/p' "$YOSYS_CELLS" > sb_mac16.v
     # The models come first, so they're used in place of the Lattice IP and of vera's own sim folder.
     # __ICARUS__ selects VERA's behavioural RAM models instead of the Lattice primitives.
@@ -37,6 +42,7 @@ if [ ! -x obj_bus/Vtb_bus ] || [ -n "$(find $VERA $MODELS tb_bus.v bus.cpp -newe
         -y $MODELS -y $VERA -y $VERA/video -y $VERA/graphics -y $VERA/spi -y $VERA/audio \
         tb_bus.v sb_mac16.v bus.cpp > /dev/null
     make -s -C obj_bus -f Vtb_bus.mk -j"$(nproc)" OPT_FAST="-O2" > /dev/null
+    echo "$vera_rev" > obj_bus/.vera_rev
 fi
 
 SNAP=$1

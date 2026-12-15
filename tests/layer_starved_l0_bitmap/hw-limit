@@ -1,0 +1,2 @@
+Layer 1 8bpp tiles 8 pixels wide: with layer 0 on, layer 1 cannot fetch a line in time
+VERA as designed: layer 1 gets VRAM after layer 0, and these tiles need every cycle of the line
