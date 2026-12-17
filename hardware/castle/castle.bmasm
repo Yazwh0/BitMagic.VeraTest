@@ -1,0 +1,510 @@
+import BM="bm.bmasm";
+
+// CASTLE: a demo of the sprite effects VERA (the sprite-effects branch, build 48.0.198). A castle wall (layer 1)
+// against a night sky (layer 0), and five effect sprites that change the wall as they move over it:
+//   sprite 1  ADD -1, -2  a soft shadow: the wall's row 4 to rows 3 and 2, darker copies
+//   sprite 2  REPLACE 12  frost: row 12, an icy copy
+//   sprite 3  ADD +1..+4  a lantern: its light brightens the wall to rows 5 to 8, in steps to a ragged edge; 8bpp,
+//                         with the lantern itself in normal pixels
+//   sprite 4  XOR 4       stone: row 4 ^ 4 = row 0, a grey copy; 8bpp, with a brass ring of normal pixels
+//   sprite 5  CLEAR 15    a hole through the wall to the sky behind; 8bpp, with an iron frame of normal pixels
+// The wall's rows 2 to 8 are the same art from darkest to brightest, so ADD lightens and darkens it.
+// Effects are on for layer 1 only, so the sky isn't changed. Where effects overlap, the lower-numbered sprite's wins.
+// A key puts the screen back.
+
+const bool SIM = false;   // true for the simulation test: STPs round the part the test bench replays
+
+const int MAP0_ADDR = 0x00000, MAP1_ADDR = 0x01000, TILES_ADDR = 0x08000;
+const int SPRITES = 5, FRAMES = 256;       // the paths: 256 steps, a step every 2 frames (8.5 seconds)
+int[] SPRITE_ADDR = { 0x04000, 0x04800, 0x05000, 0x06000, 0x07000 };   // 4bpp 2K, 4bpp 2K, 8bpp 4K, 8bpp 4K, 8bpp 4K
+int[] SPRITE_OP = { 0, 2, 0, 1, 3 };          // ADD, REPLACE, ADD, XOR, CLEAR
+bool[] SPRITE_8BPP = { false, false, true, true, true };
+
+// ---- the palette: 12-bit colours from 0 to 1 RGB
+int Rgb(double r, double g, double b)
+{
+    int F(double a) => Math.Clamp((int)Math.Round(a * 15), 0, 15);
+    return (F(r) << 8) | (F(g) << 4) | F(b);
+}
+// the wall's colours 1-15 (row 4): mortar, brick shades, highlights, a dark edge, moss
+(double, double, double)[] WALL = {
+    (0, 0, 0), (0.15, 0.12, 0.10), (0.35, 0.30, 0.25),
+    (0.42, 0.20, 0.14), (0.50, 0.25, 0.17), (0.56, 0.29, 0.20), (0.62, 0.33, 0.23),
+    (0.68, 0.38, 0.26), (0.74, 0.43, 0.30), (0.80, 0.48, 0.33), (0.86, 0.54, 0.37),
+    (0.93, 0.64, 0.45), (1.00, 0.78, 0.58), (0.08, 0.06, 0.06), (0.20, 0.38, 0.14), (0.38, 0.60, 0.24) };
+// the sky's colours 1-15 (row 1): 8 shades of sky, two stars, the moon, two hills and a hill edge
+(double, double, double)[] SKY = {
+    (0, 0, 0), (0.02, 0.02, 0.10), (0.04, 0.04, 0.16), (0.07, 0.06, 0.22), (0.11, 0.08, 0.28),
+    (0.16, 0.10, 0.33), (0.22, 0.13, 0.38), (0.30, 0.17, 0.42), (0.40, 0.22, 0.45),
+    (0.55, 0.55, 0.65), (1.00, 1.00, 0.90), (0.65, 0.62, 0.50), (0.98, 0.95, 0.78),
+    (0.09, 0.07, 0.18), (0.04, 0.05, 0.08), (0.20, 0.16, 0.30) };
+int Palette(int i)
+{
+    int row = i >> 4, c = i & 15;
+    if (c == 0) return 0;
+    var (r, g, b) = WALL[c];
+    var l = 0.3 * r + 0.59 * g + 0.11 * b;
+    switch (row)
+    {
+        case 0: return Rgb(l * 1.1, l * 1.1, l * 1.15);                                 // stone
+        case 1: return Rgb(SKY[c].Item1, SKY[c].Item2, SKY[c].Item3);                   // the sky
+        case 4: return Rgb(r, g, b);                                                    // the wall
+        case 2: return Rgb(r * 0.3, g * 0.3, b * 0.38);                                 // deep shadow
+        case 3: return Rgb(r * 0.55, g * 0.55, b * 0.6);                                // shadow
+        case 5: return Rgb(r * 1.05 + 0.18, g * 1.02 + 0.10, b);                        // lit
+        case 6: return Rgb(r * 1.1 + 0.30, g * 1.05 + 0.18, b + 0.02);                  // brightly lit
+        case 7: return Rgb(r * 1.1 + 0.45, g * 1.1 + 0.32, b * 1.1 + 0.08);              // very brightly lit
+        case 8: return Rgb(r + 0.65, g + 0.55, b + 0.25);                                // by the lantern
+        case 12: return Rgb(l * 0.55 + 0.12, l * 0.8 + 0.22, l * 0.9 + 0.42);           // frost
+        case 15: return new[] { 0, Rgb(0.12, 0.12, 0.14), Rgb(0.32, 0.32, 0.36), Rgb(0.55, 0.55, 0.6),
+                                Rgb(0.55, 0.38, 0.10), Rgb(0.85, 0.65, 0.20), Rgb(1, 0.9, 0.5),
+                                Rgb(1, 0.75, 0.2), Rgb(1, 0.98, 0.8) }[Math.Min(c, 8)];
+        default: return 0;
+    }
+}
+
+// ---- the pictures, 320 x 240: the sky (colours 1-15) and the wall (0 for none)
+int Hash(int a, int b) { unchecked { var h = a * 374761393 + b * 668265263; h = (h ^ (h >> 13)) * 1274126177; return (h ^ (h >> 16)) & 0x7fffffff; } }
+int SkyPixel(int x, int y)
+{
+    double far = 150 + 14 * Math.Sin(x / 37.0) + 8 * Math.Sin(x / 13.0 + 2);
+    double near = 190 + 12 * Math.Sin(x / 23.0 + 1) + 5 * Math.Sin(x / 9.0);
+    if (y >= Math.Ceiling(near)) return y == (int)Math.Ceiling(near) ? 15 : 14;
+    if (y >= far) return 13;
+    var dm = Math.Sqrt((x - 250) * (x - 250) + (y - 40) * (y - 40));
+    if (dm < 16) return Math.Sqrt((x - 243) * (x - 243) + (y - 36) * (y - 36)) < 13 ? 11 : 12;
+    if (y < 140 && Hash(x, y) % 700 == 0) return Hash(y, x) % 3 == 0 ? 10 : 9;
+    var level = y * 8.0 / 200 + new[] { 0.0, 0.5, 0.75, 0.25 }[(x & 1) + 2 * (y & 1)];
+    return 1 + Math.Min(7, (int)level);
+}
+bool WallSolid(int x, int y)
+{
+    if (y < 56) return false;
+    if (y < 80 && x % 40 >= 24) return false;                                            // between the merlons
+    foreach (var cx in new[] { 80, 240 })                                                // the arched windows
+    {
+        if (Math.Abs(x + 0.5 - cx) < 16 && y < 184 && (y >= 136 || Math.Sqrt((x + 0.5 - cx) * (x + 0.5 - cx) + (y - 136) * (y - 136)) < 16) && y >= 120)
+            return false;
+    }
+    return true;
+}
+int WallPixel(int x, int y)
+{
+    if (!WallSolid(x, y)) return 0;
+    if (!WallSolid(x, y - 1) || !WallSolid(x - 1, y)) return 12;                         // lit top and left edges
+    if (!WallSolid(x, y + 1) || !WallSolid(x + 1, y)) return 13;                         // dark bottom and right edges
+    int row = y >> 3, bx = (x + ((row & 1) << 3)) >> 4;                                  // 16 x 8 bricks, every other row offset
+    int lx = (x + ((row & 1) << 3)) & 15, ly = y & 7;
+    if (ly == 7 || lx == 15) return 1;                                                   // mortar
+    if (ly == 0 || lx == 0) return 2;
+    var kind = Hash(bx, row) % 7;
+    if (kind == 6 && ly < 4 && Hash(lx, ly) % 3 != 0) return 14 + Hash(lx + 7, ly) % 2;  // moss along the top
+    var shade = 3 + (kind % 4) * 2 + (ly == 1 ? 2 : 0) - (ly >= 5 ? 1 : 0) + Hash(lx * 3 + kind, ly) % 2;
+    return Math.Clamp(shade, 3, 11);
+}
+
+// ---- the pictures as 8 x 8 tiles: identical tiles stored once; tile 0 is empty
+var tiles = new List<int[]>();
+var tileIndex = new Dictionary<string, int>();
+int TileOf(Func<int, int, int> picture, int tx, int ty)
+{
+    var t = new int[64];
+    for (var y = 0; y < 8; y++) for (var x = 0; x < 8; x++) t[y * 8 + x] = picture(tx * 8 + x, ty * 8 + y);
+    var key = string.Join(",", t);
+    if (!tileIndex.TryGetValue(key, out var i)) { i = tiles.Count; tiles.Add(t); tileIndex[key] = i; }
+    return i;
+}
+TileOf((x, y) => 0, 0, 0);
+var map0 = new int[30 * 40];
+var map1 = new int[30 * 40];
+for (var ty = 0; ty < 30; ty++)
+    for (var tx = 0; tx < 40; tx++)
+    {
+        map0[ty * 40 + tx] = TileOf(SkyPixel, tx, ty);
+        map1[ty * 40 + tx] = TileOf(WallPixel, tx, ty);
+    }
+
+// ---- the sprites, 64 x 64
+int SpritePixel(int s, int x, int y)
+{
+    double dx = x - 31.5, dy = y - 31.5, d = Math.Sqrt(dx * dx + dy * dy), a = Math.Atan2(dy, dx);
+    switch (s)
+    {
+        case 0: return d < 18 ? 14 : d < 30 ? 15 : 0;                                     // shadow: -2, -1
+        case 1: return d < 30 * (0.55 + 0.45 * Math.Abs(Math.Cos(3 * a))) ? 12 : 0;      // frost star: row 12
+        case 2:                                                                           // a lantern and its light
+        {
+            if (Math.Abs(dx) < 5 && dy >= -8 && dy < 9)                                   // the lantern: an iron frame,
+            {                                                                             // glowing glass, a flame
+                if (Math.Abs(dx) >= 4 || dy < -7 || dy >= 8) return 0xf2;
+                return Math.Abs(dx) < 2 && dy > -3 && dy < 5 ? 0xf7 : 0xf8;
+            }
+            if (Math.Abs(dx) < 3 && dy >= -12 && dy < -8) return dy < -11 || Math.Abs(dx) >= 2 ? 0xf5 : 0;   // its handle
+            var edge = 30 * (0.88 + 0.07 * Math.Sin(5 * a) + 0.05 * Math.Sin(11 * a + 1));
+            var f = d / edge;
+            return f < 0.4 ? 4 : f < 0.6 ? 3 : f < 0.8 ? 2 : f < 1 ? 1 : 0;
+        }
+        case 3: return d < 25 ? 4 : d < 28 ? 0xf5 : d < 30.5 ? 0xf4 : 0;                  // stone (XOR 4), a brass ring
+        default:                                                                          // a porthole
+            if (d < 23) return 15;
+            if (d >= 30.5) return 0;
+            var rivet = Math.Abs(Math.Sin(4 * a)) < 0.12 && d > 25 && d < 28.5;
+            return rivet ? 0xf3 : d < 25 || d >= 29 ? 0xf1 : 0xf2;
+    }
+}
+int SpriteValue(int s, int x, int y) => SpritePixel(s, x, y);
+
+// ---- the paths: each sprite circles slowly round its own place on the wall, 40 across and 24 down, each a fifth of
+// the way round from the last. The places are close, so neighbours overlap, to show which effect wins
+int[] HOME_X = { 56, 128, 200, 92, 164 }, HOME_Y = { 48, 48, 48, 128, 128 };
+int SpriteX(int s, int i) => HOME_X[s] + (int)Math.Round(40 * Math.Cos(2 * Math.PI * (i / (double)FRAMES + s / 5.0)));
+int SpriteY(int s, int i) => HOME_Y[s] + (int)Math.Round(24 * Math.Sin(2 * Math.PI * (i / (double)FRAMES + s / 5.0)));
+
+BM.X16Header();
+    jmp main
+
+.const GETIN $ffe4
+.const CINT $ff81
+.const RDTIM $ffde
+
+.segment ZP $22 $2b
+    .padvar ushort src
+    .padvar ushort count
+    .padvar byte last_jiffy
+    .padvar byte phase
+    .padvar byte rows
+    .padvar byte jiffy_low
+.endsegment
+
+.proc main
+    sei
+    stz CTRL
+
+    ; the palette, the tiles and the sprite images: blocks copied into VRAM
+    ldx #0
+.block:
+    lda blocks + 0,x         ; VRAM address
+    sta ADDRx_L
+    lda blocks + 1,x
+    sta ADDRx_M
+    lda blocks + 2,x
+    sta ADDRx_H
+    lda blocks + 3,x         ; source
+    sta src
+    lda blocks + 4,x
+    sta src+1
+    lda blocks + 5,x         ; length
+    sta count
+    lda blocks + 6,x
+    sta count+1
+    jsr copy
+    txa
+    clc
+    adc #7
+    tax
+    cpx #blocks_end - blocks
+    bne block
+
+    ; the maps: 30 rows of 40 entries into the 64 x 32 maps (a row is 128 bytes)
+    lda #<map0_data
+    sta src
+    lda #>map0_data
+    sta src+1
+    lda #@((MAP0_ADDR >> 8) & 0xff)
+    jsr copy_map
+    lda #<map1_data
+    sta src
+    lda #>map1_data
+    sta src+1
+    lda #@((MAP1_ADDR >> 8) & 0xff)
+    jsr copy_map
+
+    ; sprites 1 to 5's attributes, at $1FC08
+    lda #$08
+    sta ADDRx_L
+    lda #$fc
+    sta ADDRx_M
+    lda #$11
+    sta ADDRx_H
+    ldx #0
+.attr:
+    lda attributes,x
+    sta DATA0
+    inx
+    cpx #@(SPRITES * 8)
+    bne attr
+    stz phase
+    jsr move_sprites
+
+if (SIM)
+{
+    lda #$01                ; (simulation) wait for vertical blank, then the starting state
+    sta $9F27
+.wait_vsync:
+    lda $9F27
+    and #$01
+    beq wait_vsync
+    stp
+}
+
+    ; the layers: 64 x 32 maps of 8 x 8 4bpp tiles, at 2x
+    lda #$12
+    sta L0_CONFIG
+    lda #@(MAP0_ADDR >> 9)
+    sta L0_MAPBASE
+    lda #@((TILES_ADDR >> 11) << 2)
+    sta L0_TILEBASE
+    lda #$12
+    sta L1_CONFIG
+    lda #@(MAP1_ADDR >> 9)
+    sta L1_MAPBASE
+    lda #@((TILES_ADDR >> 11) << 2)
+    sta L1_TILEBASE
+    stz L0_HSCROLL_L
+    stz L0_HSCROLL_H
+    stz L0_VSCROLL_L
+    stz L0_VSCROLL_H
+    stz L1_HSCROLL_L
+    stz L1_HSCROLL_H
+    stz L1_VSCROLL_L
+    stz L1_VSCROLL_H
+    lda #64
+    sta DC_HSCALE
+    sta DC_VSCALE
+    stz DC_BORDER
+
+    ; sprite effects on, for layer 1 (DCSEL 8)
+    lda #8 << 1
+    sta CTRL
+    lda #$82
+    sta $9F29
+    stz CTRL
+
+    ; sprites, layer 1, layer 0 and VGA on
+    lda #$71
+    sta DC_VIDEO
+
+if (SIM)
+{
+    ldy #0                  ; (simulation) two and a half frames, then the end
+    ldx #0
+.shot_wait:
+    dex
+    bne shot_wait
+    dey
+    bne shot_wait
+    stp
+    rts
+}
+
+    ; move the sprites each frame until a key, then put the screen back
+    cli
+.frame:
+    jsr RDTIM               ; the jiffy clock: A its low byte, X the next, a new value each frame
+    cmp last_jiffy
+    beq key
+    sta last_jiffy
+    sta jiffy_low
+    txa                     ; the phase is the clock / 2, so a step every two frames
+    lsr
+    lda jiffy_low
+    ror
+    sta phase
+    jsr move_sprites
+.key:
+    jsr GETIN
+    beq frame
+    sei
+    lda #8 << 1             ; effects off
+    sta CTRL
+    stz $9F29
+    stz CTRL
+    lda #$0e                ; sprites 1 to 5 off: Z depth 0
+    sta ADDRx_L
+    lda #$fc
+    sta ADDRx_M
+    lda #$41
+    sta ADDRx_H
+    ldx #@(SPRITES)
+.off:
+    stz DATA0
+    dex
+    bne off
+    cli
+    jmp CINT
+.endproc
+
+; Sprites 1 to 5's X and Y (bytes 2 to 5) from the path tables, at the current phase
+.proc move_sprites
+    lda #$0a                ; $1FC0A: sprite 1's X
+    sta ADDRx_L
+    lda #$fc
+    sta ADDRx_M
+    lda #$11
+    sta ADDRx_H
+    ldx phase
+for (var s = 0; s < SPRITES; s++)
+{
+    lda x_lo@(s),x
+    sta DATA0
+    lda x_hi@(s),x
+    sta DATA0
+    lda y_lo@(s),x
+    sta DATA0
+    stz DATA0
+    lda ADDRx_L             ; on to the next sprite's X
+    clc
+    adc #4
+    sta ADDRx_L
+}
+    rts
+.endproc
+
+; Copies count bytes from src to DATA0
+.proc copy
+    ldy #0
+.loop:
+    lda count
+    ora count+1
+    beq done
+    lda (src),y
+    sta DATA0
+    iny
+    bne no_page
+    inc src+1
+.no_page:
+    lda count
+    bne no_borrow
+    dec count+1
+.no_borrow:
+    dec count
+    bra loop
+.done:
+    rts
+.endproc
+
+; Copies 30 rows of 80 bytes from src to the map at VRAM (A << 8), 128 bytes a row
+.proc copy_map
+    sta ADDRx_M
+    stz ADDRx_L
+    lda #$10
+    sta ADDRx_H
+    lda #30
+    sta rows
+.row:
+    ldy #0
+.entry:
+    lda (src),y
+    sta DATA0
+    iny
+    cpy #80
+    bne entry
+    clc                     ; the source on 80 bytes
+    lda src
+    adc #80
+    sta src
+    bcc src_ok
+    inc src+1
+.src_ok:
+    clc                     ; VRAM on to the next row: 128 bytes from this row's start
+    lda ADDRx_L
+    adc #48
+    sta ADDRx_L
+    bcc row_ok
+    inc ADDRx_M
+.row_ok:
+    dec rows
+    bne row
+    rts
+.endproc
+
+; the blocks: VRAM address (3 bytes, increment 1), source, length
+.blocks:
+    .byte $00, $fa, $11
+    .word palette, 512
+    .byte @(TILES_ADDR & 0xff), @((TILES_ADDR >> 8) & 0xff), @(0x10 | (TILES_ADDR >> 16))
+    .word tile_data, @(tiles.Count * 32)
+for (var s = 0; s < SPRITES; s++)
+{
+    .byte @(SPRITE_ADDR[s] & 0xff), @((SPRITE_ADDR[s] >> 8) & 0xff), @(0x10 | (SPRITE_ADDR[s] >> 16))
+    .word sprite@(s), @((SPRITE_8BPP[s] ? 4096 : 2048))
+}
+.blocks_end:
+
+; sprites 1 to 5: 8 bytes each (X and Y set by move_sprites)
+.attributes:
+for (var s = 0; s < SPRITES; s++)
+{
+    var a = SPRITE_ADDR[s] >> 5;
+    .byte @(a & 0xff), @((SPRITE_8BPP[s] ? 0x80 : 0) | 0x40 | (SPRITE_OP[s] << 4) | (a >> 8))
+    .byte 0, 0, 0, 0
+    .byte $0c, $f0
+}
+
+for (var s = 0; s < SPRITES; s++)
+{
+.x_lo@(s):
+    for (var i = 0; i < FRAMES; i++)
+    {
+        .byte @(SpriteX(s, i) & 0xff)
+    }
+.x_hi@(s):
+    for (var i = 0; i < FRAMES; i++)
+    {
+        .byte @(SpriteX(s, i) >> 8)
+    }
+.y_lo@(s):
+    for (var i = 0; i < FRAMES; i++)
+    {
+        .byte @(SpriteY(s, i))
+    }
+}
+
+.palette:
+for (var i = 0; i < 256; i++)
+{
+    .byte @(Palette(i) & 0xff), @(Palette(i) >> 8)
+}
+
+; the maps: 4bpp tile entries, the sky in palette row 1, the wall in row 4
+.map0_data:
+for (var i = 0; i < 1200; i++)
+{
+    .byte @(map0[i] & 0xff), @(0x10 | (map0[i] >> 8))
+}
+.map1_data:
+for (var i = 0; i < 1200; i++)
+{
+    .byte @(map1[i] & 0xff), @(0x40 | (map1[i] >> 8))
+}
+
+.tile_data:
+foreach (var t in tiles)
+{
+    for (var p = 0; p < 64; p += 2)
+    {
+        .byte @((t[p] << 4) | t[p + 1])
+    }
+}
+
+for (var s = 0; s < SPRITES; s++)
+{
+.sprite@(s):
+    for (var y = 0; y < 64; y++)
+    {
+        if (SPRITE_8BPP[s])
+        {
+            for (var x = 0; x < 64; x++)
+            {
+                .byte @(SpritePixel(s, x, y))
+            }
+        }
+        else
+        {
+            for (var x = 0; x < 64; x += 2)
+            {
+                .byte @((SpritePixel(s, x, y) << 4) | SpritePixel(s, x + 1, y))
+            }
+        }
+    }
+}

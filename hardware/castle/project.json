@@ -1,0 +1,5 @@
+{
+  "source": "castle.bmasm",
+  "outputFolder": "app",
+  "compileOptions": { "binFolder": "bin", "rebuild": true }
+}
