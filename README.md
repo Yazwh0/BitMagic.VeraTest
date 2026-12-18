@@ -1,5 +1,12 @@
 # BitMagic.VeraTest
 
+> [!IMPORTANT]
+> **I am not part of the VERA team.** This is an independent, personal project. It isn't part of, endorsed by or
+> connected with VERA, vera-module or the Commander X16 project, and nothing here speaks for them. The tests, the
+> `known-bug` notes and the branches on my fork ([Yazwh0/vera-module](https://github.com/Yazwh0/vera-module)) are my
+> own work and my own opinion, not official. For anything about VERA itself, go to
+> [X16Community/vera-module](https://github.com/X16Community/vera-module) and follow what it asks.
+
 A test bench for VERA, the Commander X16's video chip. It runs VERA's Verilog in simulation alongside an emulator, so
 you can:
 
@@ -10,7 +17,7 @@ you can:
   pixel. BitMagic's emulator is the one supported so far.
 
 VERA's source comes from [X16Community/vera-module](https://github.com/X16Community/vera-module), as the `vera`
-submodule. Nothing here is part of that project, and nothing is written into the submodule.
+submodule, unchanged: nothing here is written into it.
 
 A test is a small X16 program. It runs in the BitMagic emulator, then the same VERA reads and writes are made on the
 RTL, cycle for cycle, and the two screens are compared pixel for pixel:
@@ -27,8 +34,8 @@ KNOWN  fx_line_4bpp: steep 4bpp lines from FX line draw go straight down, or two
 
 ## Working on VERA
 
-> **Advisory.** This is a personal project, not part of vera-module, and I don't maintain VERA. How problems are
-> reported and which changes are taken is up to vera-module's maintainers, so check
+> **Advisory.** Again: I am not part of the VERA team and don't maintain VERA. How problems are reported and which
+> changes are taken is entirely up to vera-module's maintainers, so check
 > [X16Community/vera-module](https://github.com/X16Community/vera-module) and do what it asks. A `known-bug` file
 > records what I believe VERA gets wrong, not anything its maintainers have agreed to.
 
@@ -101,7 +108,8 @@ and yellow where both did in different colours.
 
 ## Testing a change to VERA
 
-The submodule is pinned to the release. To test a branch, check it out there:
+The submodule is pinned to the release. To test a branch, check it out there (this example is from my own fork, not
+official):
 
 ```
 git -C vera fetch https://github.com/Yazwh0/vera-module fix-4bpp-line
@@ -219,8 +227,8 @@ each: rounds, then DATA0, DATA1 and ADDR errors), to read over BitMagic.X16Remot
 
 ## Switching between bitstreams
 
-VERA's flash can hold four bitstreams. With a VERA that supports it ([Yazwh0/vera-module
-boot-image-select](https://github.com/Yazwh0/vera-module/tree/boot-image-select)), writing `$80` to `$83` to CTRL
+VERA's flash can hold four bitstreams. With a VERA that supports it (my own, unofficial [Yazwh0/vera-module
+boot-image-select](https://github.com/Yazwh0/vera-module/tree/boot-image-select) branch, not part of any VERA release), writing `$80` to `$83` to CTRL
 (`$9F25`) reloads VERA from image 0 to 3, and reset always comes back to image 0. So a test build can be tried on the
 X16 without touching the VERA it starts with.
 
