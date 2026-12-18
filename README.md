@@ -1,7 +1,13 @@
 # BitMagic.VeraTest
 
-Tests for VERA, the Commander X16's video chip, run against its Verilog in simulation and checked against the BitMagic
-emulator. For trying out changes to VERA, and showing they work, before anything goes near an FPGA.
+A test bench for VERA, the Commander X16's video chip. It runs VERA's Verilog in simulation alongside an emulator, so
+you can:
+
+- **play with changes to VERA:** try an idea and see what it does, in simulation, then on an X16 without replacing
+  the VERA it starts with;
+- **test the existing versions:** run the tests against any release or branch of VERA, and on real hardware;
+- **check emulators against the real thing:** the same program runs on both, and every difference shows up, pixel for
+  pixel. BitMagic's emulator is the one supported so far.
 
 VERA's source comes from [X16Community/vera-module](https://github.com/X16Community/vera-module), as the `vera`
 submodule. Nothing here is part of that project, and nothing is written into the submodule.
@@ -21,7 +27,12 @@ KNOWN  fx_line_4bpp: steep 4bpp lines from FX line draw go straight down, or two
 
 ## Working on VERA
 
-How we use it to change VERA, from a bug to a pull request on vera-module:
+> **Advisory.** This is a personal project, not part of vera-module, and I don't maintain VERA. How problems are
+> reported and which changes are taken is up to vera-module's maintainers, so check
+> [X16Community/vera-module](https://github.com/X16Community/vera-module) and do what it asks. A `known-bug` file
+> records what I believe VERA gets wrong, not anything its maintainers have agreed to.
+
+This is how I use it when trying out a change to VERA. It's offered as a suggestion, not a process anyone has to follow:
 
 1. **Show the problem in a test.** Write a small X16 program that does what goes wrong, as a test in `tests/` (see
    [Writing a test](#writing-a-test)). If VERA as released gets it wrong, add a `known-bug` file saying what, so the test
@@ -41,8 +52,9 @@ How we use it to change VERA, from a bug to a pull request on vera-module:
    with `veraflash`, switch to it, check `HELP` shows the version, and run the hardware tests: `verabus` for ordinary
    accesses, `vera816` on a 65C816, and `verasoak` for a long run. Try both a 65C02 and a 65C816 if you can: they put
    different things on the bus. Reset comes back to image 0.
-6. **Open the pull request** on vera-module with only the RTL change. The tests stay here: link to them, and give the
-   results from simulation, synthesis (timing and bus margins against the release) and hardware.
+6. **Keep the results.** If you take a change to vera-module, go about it however its maintainers ask. The results
+   from here (simulation, synthesis timing and bus margins against the release, and hardware) may help, and the tests
+   can be linked to rather than copied across.
 
 ## What you need
 
@@ -242,7 +254,7 @@ or the MCP's `set_vera_jp1`, and the flash is saved to `test/out/flash.bin` at t
 
 ## Gotchas
 
-Things that have caught us out.
+Things that have caught me out.
 
 **The CPU**
 - A 65C816 isn't a 65C02 on the bus, even running 65C02 code. Its 16-bit loads and stores make two VERA accesses on
