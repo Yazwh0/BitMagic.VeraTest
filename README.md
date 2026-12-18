@@ -86,7 +86,9 @@ release tag), with the `X16Emulator.cs` that build was made from: the test bench
 it. It also gets an X16 ROM, if X16E hasn't one already (in `BITMAGIC_ROM`, or the user's BitMagic folder).
 
 Building BitMagic yourself works too: without `tools/bitmagic`, the scripts look for a BitMagic source tree next to this
-one (or in `BITMAGIC`), or set `X16D`, `X16E` and `X16EMULATOR_CS`.
+one (or in `BITMAGIC`), or set `X16D`, `X16E` and `X16EMULATOR_CS`. The `X16Emulator.cs` has to be the one X16E was
+built from: "cpu_state.bin doesn't match CpuState" means it isn't. Build X16E as BitMagic's build steps say (without
+`-p:Platform=x64`, which builds into `bin/x64`) and copy the new `EmulatorCore.dll` next to it.
 
 ## Running tests
 
@@ -99,7 +101,8 @@ Each test ends as one of:
 
 - **PASS**: the RTL drew the same screen as the emulator, and every read was right.
 - **FAIL**: it didn't. `veratest.log` in the test's folder says how.
-- **KNOWN**: it fails, but the test is for a bug VERA is known to have (its `known-bug` file says which).
+- **KNOWN**: it fails, but the test is for what I believe is a bug in VERA as released (its `known-bug` file says
+  what). That's my reading, not something VERA's maintainers have agreed to.
 - **FIXED**: a test for a known bug passes, so the VERA being tested has a fix for it.
 
 `frame.png` (the RTL), `reference.png` (the emulator) and `diff.png` are left in the test's folder. The diff shows
@@ -137,7 +140,7 @@ Also in the folder:
 
 - `emulator.args`: options for X16E. `--fxfixed` makes the emulator behave like the official one where the hardware's
   VERA FX has bugs, which is what a fixed VERA should match.
-- `known-bug`: the test shows a bug in VERA as released. First line: what it is. Second: where the fix is.
+- `known-bug`: the test shows what you believe is a bug in VERA as released. First line: what it is. Second: where the fix is.
 - `test.txt`: a bus script to run after the first `stp`, in place of the second half of the program. For things the
   emulator can't show, such as the 65C816's timing. It should end with `frame frame.ppm`.
 
@@ -213,7 +216,13 @@ vm $10000 512
 q
 ```
 
-Keep each `vm` read to 512 bytes or less ([X16Remote#1](https://github.com/Yazwh0/BitMagic.X16Remote/issues/1)).
+Keep each `vm` read to 512 bytes or less ([X16Remote#1](https://github.com/Yazwh0/BitMagic.X16Remote/issues/1)), and
+in scripts write `$83` rather than `83`: `w` reads plain numbers as decimal. On an early R47 prerelease ROM, deploy
+X16Remote with `--handler $07E9` ([X16Remote#2](https://github.com/Yazwh0/BitMagic.X16Remote/issues/2)).
+
+Writing your own hardware tests in ca65: character constants are PETSCII, so compare VERA's "V" with `$56`, not `'V'`;
+`cl65 -D` doesn't define assembler symbols, so use `--asm-define`; and in 65C816 native mode, `sei` before `xce` and
+clear the top of the accumulator (`lda #0 : xba`) before calling the KERNAL.
 
 `hardware/verabus` checks ordinary 8-bit accesses, on a 65C02 or a 65C816: 16K of pseudo-random bytes written to VRAM
 through DATA0 and through DATA1 and read back, and every value written to ADDR0 low and middle and read back, 8 rounds.
@@ -260,58 +269,47 @@ BitMagic's emulator has VERA's flash, so the whole thing can be tried there firs
 from a flash as shipped (put the bitstreams in `test/sd` and `test/out/shipped.bin`), JP1 is in the Variables view
 or the MCP's `set_vera_jp1`, and the flash is saved to `test/out/flash.bin` at the end.
 
-## Gotchas
+## Things to know about VERA
 
-Things that have caught me out.
+What you're likely to run into, in simulation and on a real X16.
 
-**The CPU**
-- A 65C816 isn't a 65C02 on the bus, even running 65C02 code. Its 16-bit loads and stores make two VERA accesses on
-  back to back cycles. Its internal cycles look like reads to the X16 (which has no VDA or VPA). And while phi2 is low it
-  drives the bank address onto the data pins, so VERA has to have taken the write data before then. Test on both CPUs.
-- In 65C816 native mode, turn interrupts off (`sei`) before `xce`: the KERNAL's handler can't cope with an interrupt
-  there. After 16-bit code, clear B, the top of the accumulator (`lda #0 : xba`), before calling the KERNAL.
+**When the simulation and the emulator disagree**
+- A difference isn't always a bug in VERA. The emulator is a model of VERA, and models can be wrong too, so decide
+  which one is right before changing either.
+- By default BitMagic's emulator copies VERA FX's hardware bugs. Give it `--fxfixed` (in `emulator.args`) to compare
+  against what a fixed VERA should draw.
+- In the bitmap modes, VERA ORs bit 7 into T256C colours and BitMagic's emulator doesn't, so those screens differ.
+- Keep interrupts off around a test: the KERNAL's cursor blink moves VERA's address registers.
 
-**Building VERA**
-- The FPGA is about 95% full, so every build is placed differently, and margins move by a nanosecond or two between
-  builds of the same source. Now and then a connection is left unrouted; `synth.ps1` tries again.
-- VERA's own constraints don't time the CPU bus capture, so its margin is whatever a build happens to get. One build of
-  48.0.1 had 1.9 ns of write data hold where others had over 4 ns, and it corrupted ordinary writes on a 65C816 while
-  working on a 65C02. Check the bus margins of the build you're going to use, not just that it has no timing errors.
+**A 65C816 isn't a 65C02 to VERA**
+- Its 16-bit loads and stores hit two VERA registers on back to back cycles, which VERA as released gets wrong (the
+  `consecutive_writes` test).
+- It drives other things on the bus that a 65C02 doesn't, so a VERA can work on a 65C02 and fail on a 65C816. Test
+  on both if you can.
 
-**The flash and switching bitstreams**
-- Not every VERA's flash starts with a whole bitstream file: one started 32 bytes in, part way through the comment.
-  The FPGA skips everything up to the sync word (`7E AA 99 7E`), so look for that rather than `FF 00`. A bitstream's own
-  checksum is a CRC-16 ($1021, starting $FFFF) of everything after `01 05` up to and including the `22`, checked
-  against the two bytes after it.
-- Without a boot table, writing `$80` to CTRL only reloads VERA because the reload starts reading at `$000020`, just
-  before the sync word. Any other image needs the boot table.
-- After a reload, all of VERA's registers are back to their defaults, its interrupts included, and the KERNAL reads the
-  keyboard on VERA's vsync interrupt. So call CINT (`$FF81`) to set the screen up again, but only once VERA has finished
-  loading, about half a second. Too soon and the keyboard never comes back:
-  `POKE $9F25,$81:FOR I=1 TO 2000:NEXT:SYS $FF81`.
+**Two builds of the same VERA aren't the same**
+- The FPGA is about 95% full, so every build is laid out differently and its timing margins move by a nanosecond or
+  two.
+- VERA's own timing constraints don't cover how it captures the CPU bus, so "no timing errors" doesn't mean that part
+  is safe. One build of 48.0.1 had too little write data hold and corrupted writes on a 65C816 while working on a
+  65C02. Build with `-BusTiming` and check the margins of the build you're going to use.
+
+**VERA's flash**
+- Back up the flash before writing anything to it (`B` in `veraflash`).
 - With JP1 closed, VERA's SPI goes to the flash and the SD card can't be reached. Load files first, then close JP1.
+- What's in the flash isn't always a neat bitstream file: one X16's started part way through the file's header. The
+  FPGA skips to the sync word (`7E AA 99 7E`), so look for that.
+- Without the boot table, VERA can only reload image 0.
 
-**The emulator**
-- BitMagic's emulator doesn't reload VERA from its flash: writing bit 7 of CTRL does nothing there.
-- It reports VERA version 255.255.255.
-- Where it and the RTL differ, decide which is right: it models VERA FX's hardware bugs unless `--fxfixed` is given, and
-  its bitmap modes don't OR bit 7 into T256C colours as the RTL does.
-- The test bench reads snapshots with the `X16Emulator.cs` X16E was built from, so the two have to match: "cpu_state.bin
-  doesn't match CpuState" means they don't. `setup.sh` gets a matching pair. Building BitMagic yourself, build X16E as
-  BitMagic's build steps say (without `-p:Platform=x64`, which builds into `bin/x64`) and copy the new `EmulatorCore.dll` next
-  to it.
+**After switching VERA**
+- A reload puts all of VERA's registers back to their defaults, its interrupts included. The KERNAL reads the keyboard
+  on VERA's vsync interrupt, so call CINT (`$FF81`) to set things up again, but only once VERA has finished loading
+  (about half a second), or the keyboard never comes back: `POKE $9F25,$81:FOR I=1 TO 2000:NEXT:SYS $FF81`.
+- `HELP` shows which VERA is running. Give your builds their own version numbers so you can tell them apart.
 
-**BitMagic.X16Remote**
-- On an early R47 prerelease ROM that still has the old screen editor line table at `$0334`, the debugger's handler at
-  `$0342` sits on it: every line gets a blank row after it, and CINT overwrites the handler, so the X16 never comes back.
-  Deploy with `--handler $07E9` ([X16Remote#2](https://github.com/Yazwh0/BitMagic.X16Remote/issues/2)).
-- In scripts, `w` reads plain numbers as decimal: write `$83`, not `83`.
-- Keep VRAM reads to 512 bytes or less ([X16Remote#1](https://github.com/Yazwh0/BitMagic.X16Remote/issues/1)).
-
-**Test programs**
-- Turn interrupts off around the test: the KERNAL's cursor blink moves VERA's address.
-- In ca65, character constants are PETSCII for the X16: compare VERA's "V" with `$56`, not `'V'`. And `cl65 -D` doesn't
-  define assembler symbols: use `--asm-define`.
+**VERA in BitMagic's emulator**
+- It has VERA's flash, but doesn't reload VERA from it: writing bit 7 of CTRL does nothing.
+- It reports VERA's version as 255.255.255.
 
 ## Layout
 
