@@ -1,0 +1,179 @@
+import BM="bm.bmasm";
+
+// CPU writes to VRAM while layer 1 is short of time, from layer_starved_l0_text's setup (written by hand, not by
+// tools/gen_layer_tests.py).
+//
+//   layer 0: 1bpp tiles 8x8, map 64x32 at $0FC00, tiles at $01000, scroll 3479,2220
+//   layer 1: 8bpp tiles 8x8, map 64x64 at $1AE00, tiles at $15000, scroll 3846,2814
+//   scale: H 128, V 128
+//
+// VRAM $00000-$1F8FF and the palette are filled with pseudo-random bytes (seed $8F8E), and the sprite attributes
+// cleared. The first STP is the starting state, just after line 480. Then DATA0 is written every 9 cycles through the
+// next frame: VERA gives the CPU the VRAM bus first, so each write takes a clock from layer 1, which is already short of
+// time. beam-sync: the frame compared is the one the writes are made in.
+
+BM.X16Header();
+
+    sei                 ; keep the KERNAL's interrupt handler away from VERA
+    stz $9F25
+    stz $9F29           ; output off while VRAM is filled
+
+    ; VRAM $00000-$1F8FF: 505 pages of pseudo-random bytes
+    stz $9F20
+    stz $9F21
+    lda #$10            ; increment 1
+    sta $9F22
+    lda #$8E
+    sta $22
+    lda #$8F
+    sta $23
+    lda #$F9
+    sta $24
+    lda #$01
+    sta $25
+.fill_page:
+    ldx #0
+.fill_byte:
+    jsr rng
+    sta $9F23
+    dex
+    bne fill_byte
+    lda $24
+    bne fill_low
+    dec $25
+.fill_low:
+    dec $24
+    lda $24
+    ora $25
+    bne fill_page
+
+    ; the palette, $1FA00-$1FBFF: 512 pseudo-random bytes
+    stz $9F20
+    lda #$FA
+    sta $9F21
+    lda #$11            ; bank 1, increment 1
+    sta $9F22
+    ldy #2
+.palette_page:
+    ldx #0
+.palette_byte:
+    jsr rng
+    sta $9F23
+    dex
+    bne palette_byte
+    dey
+    bne palette_page
+
+    ; the sprite attributes, $1FC00-$1FFFF: cleared
+    ldy #4
+.sprite_page:
+    ldx #0
+.sprite_byte:
+    stz $9F23
+    dex
+    bne sprite_byte
+    dey
+    bne sprite_page
+
+
+    lda #$00
+    sta $9F25
+    lda #$31
+    sta $9F29
+    lda #$80
+    sta $9F2A
+    lda #$80
+    sta $9F2B
+    lda #$00
+    sta $9F2C
+    lda #$10
+    sta $9F2D
+    lda #$7E
+    sta $9F2E
+    lda #$08
+    sta $9F2F
+    lda #$97
+    sta $9F30
+    lda #$0D
+    sta $9F31
+    lda #$AC
+    sta $9F32
+    lda #$08
+    sta $9F33
+    lda #$53
+    sta $9F34
+    lda #$D7
+    sta $9F35
+    lda #$A8
+    sta $9F36
+    lda #$06
+    sta $9F37
+    lda #$0F
+    sta $9F38
+    lda #$FE
+    sta $9F39
+    lda #$0A
+    sta $9F3A
+
+    ; wait for vertical blank, so the line the emulator is drawing when it stops for the snapshot is off screen
+    lda #$01
+    sta $9F27           ; clear the VSYNC flag
+.wait_vsync:
+    lda $9F27
+    and #$01
+    beq wait_vsync
+
+    stp                 ; starting state
+
+    ; ADDR0 to the sprite attributes, which aren't drawn (sprites are off), no increment
+    stz $9F20
+    lda #$FC
+    sta $9F21
+    lda #$01
+    sta $9F22
+
+    ldy #13             ; about 65 lines, to line 20 of the next frame
+.to_line_20:
+    ldx #0
+.to_line_20_inner:
+    dex
+    bne to_line_20_inner
+    dey
+    bne to_line_20
+
+    ldy #50             ; 12,800 writes, 9 cycles apart: about 450 lines
+.writes:
+    ldx #0
+.writes_inner:
+    sta $9F23
+    dex
+    bne writes_inner
+    dey
+    bne writes
+
+    ldy #6              ; on to about line 500
+.to_line_500:
+    ldx #0
+.to_line_500_inner:
+    dex
+    bne to_line_500_inner
+    dey
+    bne to_line_500
+
+    stp                 ; the end: the frame the writes were made in is on the screen
+    rts
+
+; 16-bit xorshift (7, 9, 8): the next pseudo-random byte in A
+.rng:
+    lda $23
+    lsr
+    lda $22
+    ror
+    eor $23
+    sta $23
+    ror
+    eor $22
+    sta $22
+    eor $23
+    sta $23
+    rts
