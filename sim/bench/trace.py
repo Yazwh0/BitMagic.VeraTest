@@ -1,6 +1,10 @@
 """Work out the VERA accesses a program made between two snapshots, from the instruction history.
 
-    python3 trace.py <start.x16snap> <end.x16snap> <X16Emulator.cs> <trace.txt>
+    python3 trace.py <start.x16snap> <end.x16snap> <X16Emulator.cs> <trace.txt> [--sync]
+
+--sync starts the accesses at the same place in the frame as the emulator's start snapshot, and captures the frame
+they're made in, not the one after. For tests of mid-frame timing: the start snapshot should be before vsync starts
+(line 490), and the end one after line 480 of the next frame, so the emulator's screen is that frame.
 
 end.x16snap needs its instruction history (X16E --snapshot-history). The result is a script for the bus test bench
 (bus.cpp) that makes the same reads and writes on the same CPU cycles, counted from the start snapshot, then draws a
@@ -48,10 +52,12 @@ INDIRECT = {0x91, 0x81, 0x92, 0xB1, 0xA1, 0xB2, 0x71, 0x61, 0x72, 0xF1, 0xE1, 0x
             0x11, 0x01, 0x12, 0x51, 0x41, 0x52, 0xD1, 0xC1, 0xD2}
 
 ENTRY = struct.Struct("<HBBBBBBHBBHHQQ")  # EmulatorHistory, 32 bytes
+FRAME_CYCLES = 800 * 525 * 8 // 25
 
 
 def main():
     start_path, end_path, source, out = sys.argv[1:5]
+    sync = "--sync" in sys.argv[5:]
     layout, size = cpu_state_layout(source)
 
     def state(z):
@@ -88,7 +94,12 @@ def main():
         sys.exit("the history doesn't go back as far as the start snapshot")
 
     lines = [f"# VERA accesses between {start_path.rsplit('/', 1)[-1]} and {end_path.rsplit('/', 1)[-1]}, "
-             f"{end_clock - start_clock} CPU cycles", "gap 0", "mark"]
+             f"{end_clock - start_clock} CPU cycles", "gap 0"]
+    if sync:
+        # the emulator's beam starts on line 0 with the clock, and a frame is 800 x 525 dots, 134,400 cycles at 8MHz
+        lines += [f"sync {start_clock % FRAME_CYCLES}", "capture"]
+        print(f"starting {start_clock % FRAME_CYCLES} cycles into the frame, line {start_clock % FRAME_CYCLES // 256}")
+    lines.append("mark")
     accesses = indirect = 0
 
     for i, e in enumerate(entries):

@@ -141,6 +141,10 @@ Also in the folder:
 - `emulator.args`: options for X16E. `--fxfixed` makes the emulator behave like the official one where the hardware's
   VERA FX has bugs, which is what a fixed VERA should match.
 - `known-bug`: the test shows what you believe is a bug in VERA as released. First line: what it is. Second: where the fix is.
+- `beam-sync`: for when in a line something happens. The RTL starts at the same place in the frame as the emulator
+  did, and the frame compared is the one the accesses are made in, not the one after. The first `stp` should be before
+  line 490 and the second after line 480 of the next frame; give X16E `--snapshot-screen-drawn` in `emulator.args`, so
+  its screen is the frame as it drew it.
 - `test.txt`: a bus script to run after the first `stp`, in place of the second half of the program. For things the
   emulator can't show, such as the 65C816's timing. It should end with `frame frame.ppm`.
 
@@ -156,6 +160,8 @@ gap 0              # accesses on back to back cycles, as a 65c816 16-bit store d
 cpu 12             # a faster CPU
 skew 13            # move the CPU's clock against VERA's
 signal fpga_boot_image_r 2   # check a register inside VERA
+sync 122898        # line the CPU's cycles up with VERA's beam, this many cycles into the frame
+capture            # start capturing the next frame now, so it's one the following accesses are made in
 frame out.ppm      # save the next whole frame
 ```
 

@@ -1,0 +1,87 @@
+import BM="bm.bmasm";
+
+// When in a line a CPU write to VERA lands, for the border colour (timing_write_cycle does the palette). The active
+// area is empty, so every line is border, and DC_BORDER is changed mid-line, again and again through a frame, by
+// STA abs, STA abs,X (no page cross), STA abs,Y (a page cross), STX abs and STZ abs. The 65C02 writes on an instruction's last cycle, so the colour should change on the dot that
+// cycle reaches, wherever the instruction started.
+//
+// beam-sync: the RTL starts at the same place in the frame as the emulator, and the frame compared is the one the
+// writes are made in. The first STP is just after line 480 (VSYNC's interrupt), the second around line 500 of the
+// next frame.
+
+BM.X16Header();
+
+    sei                 ; keep the KERNAL's interrupt handler away from VERA
+    stz $9F25           ; DCSEL 0, ADDRSEL 0
+    lda #$01
+    sta $9F29           ; VGA, no layers or sprites
+
+    stz $9F20
+    lda #$FA
+    sta $9F21
+    lda #$01            ; palette entry 0, green and blue, no increment
+    sta $9F22
+    stz $9F23           ; palette entry 0 black
+    lda #$02
+    sta $9F25           ; DCSEL 1
+    stz $9F2A           ; HSTART 0
+    stz $9F2B           ; HSTOP 0: no active area, all border
+    stz $9F25           ; DCSEL 0
+    stz $9F2C           ; border colour 0
+
+    lda #$01
+    sta $9F26           ; VSYNC
+    sta $9F27           ; clear it
+.wait_vsync:
+    lda $9F27
+    and #$01
+    beq wait_vsync
+
+    stp                 ; the start: line 480
+
+    ldy #13             ; about 65 lines, to line 20 of the next frame
+    jsr wait_lines
+
+    ldx #$23            ; $9F09,X is $9F2C, no page cross
+    ldy #$2F            ; $9EFD,Y is $9F2C, crossing a page
+    lda #60
+    sta $10
+.loop:
+    lda #$0F
+    sta $9F2C           ; abs, 4 cycles: colour $0F
+    jsr delay
+    lda #$F0
+    sta $9F09, x        ; abs,X, 5 cycles: colour $F0
+    jsr delay
+    lda #$FF
+    sta $9EFD, y        ; abs,Y across a page, 5 cycles: colour $FF
+    jsr delay
+    stx $9F2C           ; abs, 4 cycles: colour $23
+    jsr delay
+    stz $9F2C           ; abs, 4 cycles: colour 0
+    jsr delay
+    dec $10
+    bne loop
+
+    ldy #81             ; about 407 lines, to line 500
+    jsr wait_lines
+
+    stp                 ; the end: the frame the writes were made in is on the screen
+
+// about 50 cycles
+.delay:
+    lda #8
+.delay_loop:
+    dec
+    bne delay_loop
+    rts
+
+// Y x 1,286 cycles, about 5 lines each
+.wait_lines:
+    ldx #0
+.wait_inner:
+    dex
+    bne wait_inner
+    dey
+    bne wait_lines
+    rts

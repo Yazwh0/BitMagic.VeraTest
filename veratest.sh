@@ -18,6 +18,9 @@
 #                   VERA being tested fixes it.
 #   emulator-differs  the emulator is known to differ from VERA in this test, not yet fixed (first line says how):
 #                   like hw-limit, it's checked against a baseline only
+#   beam-sync       the RTL starts at the same place in the frame as the emulator did, and the frame captured is
+#                   the one the accesses are made in (trace.py --sync), for testing when in a line a write lands.
+#                   The first STP should be before line 490, the second after line 480 of the next frame
 #   hw-limit        the test shows a limit of the hardware that the emulator doesn't model (its first line says
 #                   what), so the RTL isn't compared with the emulator; it's still checked against a baseline.
 # Results go in the test folder: frame.png (the RTL), reference.png (the emulator), diff.png (differences in magenta).
@@ -95,8 +98,9 @@ for t in "$@"; do
         if [ ! -f "$t/end.x16snap" ]; then
             echo "ERROR  $name: no test.txt, so the app needs a second STP, see $t/emulator.log"; failed=$((failed+1)); continue
         fi
+        sync=; [ -f "$t/beam-sync" ] && sync=--sync
         python3 sim/bench/trace.py "$t/start.x16snap" "$t/end.x16snap" \
-            "$X16EMULATOR_CS" "$script" >> "$log" 2>&1 \
+            "$X16EMULATOR_CS" "$script" $sync >> "$log" 2>&1 \
             || { echo "ERROR  $name: couldn't get the accesses, see $log"; failed=$((failed+1)); continue; }
     fi
 

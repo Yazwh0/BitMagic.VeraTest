@@ -1,0 +1,1 @@
+the layer renderer works a line ahead in VERA, so a layer turned on mid-line only shows where its line buffer was filled while it was on; the emulator draws the layer in the same line
