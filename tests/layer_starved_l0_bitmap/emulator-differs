@@ -1,0 +1,1 @@
+x 638 and 639 are never drawn on a starved line, so they show whatever was in VERA's or the emulator's line buffer to start with
