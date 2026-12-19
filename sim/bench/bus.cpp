@@ -14,6 +14,11 @@
 //   at <n>                idle until n CPU cycles after the mark (decimal). An access straight after, with gap 0,
 //                         is on that cycle. It's an error if that cycle has already gone
 //   vsync                 idle until vsync starts
+//   sync <n>              line the CPU's cycles up with VERA's beam: wait for VERA to start the first dot of line 0,
+//                         start a CPU cycle on that clock edge, then idle n cycles (decimal, at 8MHz 3.125 dots each).
+//                         For starting from an emulator snapshot taken n cycles into its frame
+//   capture               start capturing the next whole frame now, rather than at 'frame', so it can be one the
+//                         accesses that follow are made during. 'frame' then waits for it and writes it
 //   frame <file.ppm>      idle until the next whole frame has been drawn, and write it (640x480, 4 bits a channel)
 //   video <file> <clocks> record VERA's video pins (RGB, or luma, chroma and sync in the composite modes) for that
 //                         many clocks, and write a hash of each 3,200 clocks (two NTSC lines), one a line. For
@@ -73,6 +78,11 @@ static bool vsyncPrev = true;
 static bool vsyncSeen = false;
 static bool capturing = false;
 static bool captureArmed = false;
+static bool captureEarly = false;      // started by 'capture', so 'frame' doesn't start another
+
+// 'sync': the clock edge VERA started the first dot of line 0 on
+static bool frameStartSeen = false;
+static ps_t frameStartTime = 0;
 static std::vector<uint16_t> frame;
 
 // audio capture: VERA's I2S output, decoded on each rising edge of BCK into words, a word ending when LRCK changes
@@ -138,6 +148,13 @@ static void onPosedge()
 
     if (vsyncStart)
         vsyncSeen = true;
+
+    if (!frameStartSeen && tb->tb_bus__DOT__top__DOT__video_vga__DOT__x_counter == 0 &&
+        tb->tb_bus__DOT__top__DOT__video_vga__DOT__y_counter == 0)
+    {
+        frameStartSeen = true;
+        frameStartTime = now;
+    }
 
     if (captureArmed && vsyncStart)
     {
@@ -378,10 +395,33 @@ static void run(const std::string& script)
                 if (cycleStart - start > FrameTime * 2)
                     throw std::runtime_error(script + ":" + std::to_string(lineNumber) + ": no vsync, is the video output on?");
         }
-        else if (cmd == "frame")
+        else if (cmd == "sync")
+        {
+            frameStartSeen = false;
+            for (ps_t start = cycleStart; !frameStartSeen; idleCycle())
+                if (cycleStart - start > FrameTime * 2)
+                    throw std::runtime_error(script + ":" + std::to_string(lineNumber) + ": VERA's beam never reached line 0");
+
+            // nothing is on the bus while idle, so the cycles can be moved on to start from that edge
+            ps_t target = frameStartTime + std::stoull(a) * Cycle;
+            while (target < cycleStart)
+                target += FrameTime;
+            cycleStart = target;
+        }
+        else if (cmd == "capture")
         {
             captureArmed = true;
             capturing = false;
+            captureEarly = true;
+        }
+        else if (cmd == "frame")
+        {
+            if (!captureEarly)
+            {
+                captureArmed = true;
+                capturing = false;
+            }
+            captureEarly = false;
             for (ps_t start = cycleStart; captureArmed || capturing; idleCycle())
                 if (cycleStart - start > FrameTime * 3)
                     throw std::runtime_error(script + ":" + std::to_string(lineNumber) + ": no vsync, is the video output on?");
