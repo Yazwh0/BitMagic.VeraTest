@@ -264,6 +264,9 @@ with JP1 closed. The flash is laid out as a boot table at `$000000` (where each 
 image 0), then images 0 to 3 at `$020000`, `$040000`, `$060000` and `$080000`, 128K each so writing one never erases
 another.
 
+The bitstreams built here, and the images on the BitMagic site, aren't compatible with the `CX16-UPDATE` tool: write
+them with `veraflash`.
+
 | Key | |
 |---|---|
 | S | What's in the flash, with each image's version |
