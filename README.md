@@ -188,6 +188,10 @@ Bus capture, worst slack:
 pins (from the W65C816S data sheet), so Radiant also checks how the address and data are captured. VERA's own
 constraints leave those paths untimed.
 
+The bitstream gets `"VERA R<major>.<minor>.<build>"`, from `top.v`, at the start of its comment, as the official
+releases have it, so `VERAFLASH.PRG` can show it. `synth\stamp.ps1 <file> -Version 48.0.111` does the same for a
+bitstream built some other way. The FPGA skips the comment, so it doesn't change what loads.
+
 The FPGA is about 95% full, so place and route gives a slightly different result each time: margins move by a
 nanosecond or two, and now and then a connection is left unrouted (the script tries again). Compare a few builds
 rather than one.
@@ -262,14 +266,16 @@ another.
 
 | Key | |
 |---|---|
-| S | What's in the flash |
+| S | What's in the flash, with each image's version |
 | B | Back up `$000000-$01FFFF` (the VERA it ships with) to `VERABAK.BIN`, and offer to save it as `VERA0.BIN` |
 | 0, 1, 2, 3 | Write `VERA0.BIN` to `VERA3.BIN` to that image |
 | I | Install the boot table, once, so VERA starts from image 0 |
 | R | Restart VERA from an image |
 
 Each file is checked before it's written: the size, and the bitstream's own checksum (a CRC-16 the FPGA checks as it
-loads). `I` won't write the boot table unless image 0 holds a whole bitstream, read back and checked the same way.
+loads). The version shown is the first string of the bitstream's comment (after its `FF 00`): `VERA R48.0.1` in
+releases and our builds, `Lattice` in a build that wasn't stamped, and unknown when the comment is missing or only part
+of it is there, as on some VERAs as shipped. `I` won't write the boot table unless image 0 holds a whole bitstream, read back and checked the same way.
 Every erase and write goes through one check that refuses anything outside what the job may change, and everything
 written is read back.
 

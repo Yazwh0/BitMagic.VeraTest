@@ -17,7 +17,8 @@ the bus timed (the bitstream is otherwise the same design).
 (each build writes one in <Out>).
 
 Needs Radiant and its licence (LATTICE_LICENSE_FILE, or the one Radiant's installer set up). The bitstream is
-<Out>\fpga\impl\vera_module_impl.bin.
+<Out>\fpga\impl\vera_module_impl.bin, with "VERA R<major>.<minor>.<build>" from top.v put at the start of its
+comment, as the releases have it (stamp.ps1, which does the same for any bitstream).
 
 The device is about 95% full, so place and route doesn't always give the same result: margins move by a nanosecond or
 two between runs of the same design, and now and then a connection is left unrouted. A build that fails to route is
@@ -89,4 +90,7 @@ $summary = Join-Path $PSScriptRoot 'summary.py'
 $extra = @(); if ($Baseline) { $extra = @((Resolve-Path $Baseline).Path) }
 if ($Python) { & $Python $summary $impl @extra }
 else { wsl -e python3 (wsl -e wslpath -a ($summary -replace '\\', '/')) (wsl -e wslpath -a ($impl -replace '\\', '/')) @($extra | ForEach-Object { wsl -e wslpath -a ($_ -replace '\\', '/') }) }
-if (-not $Quick) { Write-Host "Bitstream: $impl\vera_module_impl.bin" }
+if (-not $Quick) {
+    & (Join-Path $PSScriptRoot 'stamp.ps1') (Join-Path $impl 'vera_module_impl.bin') -Vera $fpga
+    Write-Host "Bitstream: $impl\vera_module_impl.bin"
+}

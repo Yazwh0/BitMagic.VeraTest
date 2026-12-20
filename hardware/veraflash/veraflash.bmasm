@@ -294,6 +294,53 @@ BM.X16Header();
     rts
 .endproc
 
+; A bitstream's version, from the bitstream at ptr (with its RAM bank in place): the first string of its comment, after
+; the FF 00 it starts with, up to a zero. Releases start it "VERA R48.0.1" (synth/stamp.ps1 does the same for ours);
+; Radiant's own comment starts "Lattice". Some VERAs shipped with only part of the comment, so no version to show.
+.proc print_comment
+    lda (ptr)
+    cmp #$ff
+    bne unknown
+    ldy #1
+    lda (ptr), y
+    bne unknown
+    iny
+    lda (ptr), y
+    beq unknown
+.next:
+    lda (ptr), y
+    beq done
+    cmp #$20                ; only text: stops at anything else, as it'd be no comment
+    bcc done
+    cmp #$7f
+    bcs done
+    cmp #$61
+    bcc +show
+    sbc #$20                ; carry is set: ASCII lower case shows as upper case
+.show:
+    jsr chrout
+    iny
+    cpy #42                 ; at most 40 characters
+    bne next
+.done:
+    rts
+.unknown:
+    say("UNKNOWN VERSION");
+    rts
+.endproc
+
+; The version of the bitstream in the buffer, then a new line.
+.proc print_file_version
+    stz page
+    stz page+1
+    jsr buf_point
+    jsr print_comment
+    lda saved_bank
+    sta RAM_BANK
+    lda #13
+    jmp chrout
+.endproc
+
 ; A in decimal, with no leading zeros
 .proc print_dec
     stz dec_started
@@ -770,7 +817,8 @@ BM.X16Header();
     sta RAM_BANK
     jsr check_checksum
     bcs bad_checksum
-    say("A VERA BITSTREAM, CHECKSUM RIGHT.\r");
+    say("A VERA BITSTREAM, CHECKSUM RIGHT: ");
+    jsr print_file_version
     clc
     rts
 .bad_checksum:
@@ -1217,7 +1265,9 @@ BM.X16Header();
     jsr classify
     cmp #1
     bne +not_shipped
-    say("ONE BITSTREAM, AS SHIPPED, WITH NO BOOT TABLE. RUN I TO INSTALL.\r");
+    say("ONE BITSTREAM (");
+    jsr print_comment
+    say("), NO BOOT TABLE. RUN I TO INSTALL.\r");
     jmp images
 .not_shipped:
     cmp #0
@@ -1244,7 +1294,10 @@ BM.X16Header();
     jsr classify
     cmp #1
     bne +not_bitstream
-    say("A BITSTREAM\r");
+    say("A BITSTREAM: ");
+    jsr print_comment       ; classify left ptr at pagebuf
+    lda #13
+    jsr chrout
     jmp next
 .not_bitstream:
     cmp #0
@@ -1285,7 +1338,8 @@ BM.X16Header();
     bcc +bitstream
     rts
 .bitstream:
-    say("IT'S A VERA BITSTREAM, CHECKSUM RIGHT.\r");
+    say("IT'S A VERA BITSTREAM, CHECKSUM RIGHT: ");
+    jsr print_file_version
     jsr image0_exists
     bcs +not_there
     say("VERA0.BIN IS ALREADY ON THE CARD. REPLACE IT WITH THIS BACKUP, TO WRITE TO IMAGE 0 WITH 0?");
@@ -1542,7 +1596,8 @@ BM.X16Header();
     say("\rIMAGE 0 ISN'T A WHOLE VERA BITSTREAM (ITS CHECKSUM ISN'T RIGHT), SO VERA WOULDN'T START. WRITE IMAGE 0 FIRST, WITH 0.\r");
     jmp abort
 .image0:
-    say("\rIMAGE 0 IS A VERA BITSTREAM, CHECKSUM RIGHT.\r");
+    say("\rIMAGE 0 IS A VERA BITSTREAM, CHECKSUM RIGHT: ");
+    jsr print_file_version
 
     ; what VERA starts from now
     stz addr+2
