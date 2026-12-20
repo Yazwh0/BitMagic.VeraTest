@@ -240,6 +240,14 @@ were fine.
 stay right for hours? A status line shows the rounds and the errors so far. The totals are also kept at `$8000` (32-bit
 each: rounds, then DATA0, DATA1 and ADDR errors), to read over BitMagic.X16Remote while it runs.
 
+`hardware/sprbudget` shows VERA's sprite budget (798 clocks a line) on a real X16, to compare with BitMagic's emulator.
+Six bands of sprites, each a different case: 8bpp and 4bpp 64x64 sprites side by side, two bands whose sprites
+alternate in sprite number, 40 16x16 sprites, and 40 16x8 sprites after 80 that aren't on their lines. Every sprite is
+drawn in 4 pixel stripes of its own colour, so where the budget runs out can be counted on a photo. Five screens show
+them under different conditions: sprites only, layer 0 set up but off, layer 0 on, both layers on, and the CPU writing
+VRAM all the time. If a layer that's off takes no VRAM time, as VERA's Verilog says, screen 2 looks like screen 1, not
+screen 3. Each screen shows for 10 seconds with interrupts off, and white marks at the bottom left give its number.
+
 ## Switching between bitstreams
 
 VERA's flash can hold four bitstreams. With a VERA that supports it (my own, unofficial [Yazwh0/vera-module

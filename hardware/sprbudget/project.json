@@ -1,0 +1,5 @@
+{
+  "source": "sprbudget.bmasm",
+  "outputFolder": "app",
+  "compileOptions": { "binFolder": "bin", "rebuild": true }
+}
