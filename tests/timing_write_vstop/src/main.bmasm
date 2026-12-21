@@ -1,0 +1,92 @@
+import BM="bm.bmasm";
+
+// When a change to DC_VSTOP shows. Layer 0 is a 1bpp bitmap, all colour 1, with a red border. Part way along a line
+// around line 300, DC_VSTOP goes to 250 (125 x 2), above the line the beam is on, and back to 480 a few lines later.
+//
+// beam-sync: the RTL starts at the same place in the frame as the emulator, and the frame compared is the one the
+// writes are made in. The first STP is just after line 480 (VSYNC's interrupt), the second around line 500 of the
+// next frame.
+
+BM.X16Header();
+
+    sei
+    stz $9F25
+    lda #$01
+    sta $9F29           ; VGA, nothing on while VRAM is filled
+
+    stz $9F20
+    stz $9F21
+    lda #$10
+    sta $9F22
+    lda #$FF
+    jsr fill            ; $00000: the first bitmap
+    stz $9F20
+    stz $9F21
+    lda #$11
+    sta $9F22
+    lda #$F0
+    jsr fill            ; $10000: stripes, 4 on and 4 off
+
+    lda #$04            ; bitmap, 1bpp
+    sta $9F2D
+    lda #$01            ; bitmap at $00000, 640 wide
+    sta $9F2F
+    stz $9F31
+    lda #$02            ; border red
+    sta $9F2C
+    lda #$11            ; layer 0 on
+    sta $9F29
+
+    lda #$01
+    sta $9F26
+    jsr vsync
+    jsr vsync
+
+    stp                 ; the start: line 480
+
+    ldy #65             ; to about line 300
+    jsr wait_lines
+    lda #$02            ; DCSEL 1
+    sta $9F25
+    lda #125            ; VSTOP 250
+    sta $9F2C
+    ldy #2
+    jsr wait_lines
+    lda #240            ; VSTOP 480
+    sta $9F2C
+    stz $9F25
+    ldy #42             ; to about line 500
+    jsr wait_lines
+
+    stp                 ; the end
+
+.fill:
+    ldy #$96
+.fill_page:
+    ldx #0
+.fill_byte:
+    sta $9F23
+    dex
+    bne fill_byte
+    dey
+    bne fill_page
+    rts
+
+.vsync:
+    lda #$01
+    sta $9F27
+.wait_vsync:
+    lda $9F27
+    and #$01
+    beq wait_vsync
+    rts
+
+// Y x 1,286 cycles, about 5 lines each
+.wait_lines:
+    ldx #0
+.wait_inner:
+    dex
+    bne wait_inner
+    dey
+    bne wait_lines
+    rts

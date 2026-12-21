@@ -1,0 +1,1 @@
+the emulator applies a DC_VSTOP write a dot early (as for DC_HSTOP, timing_write_hstop)
