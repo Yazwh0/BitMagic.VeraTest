@@ -9,31 +9,29 @@ import BM="bm.bmasm";
 // pixels it doesn't reach, and VERA draws the word it was part way through at the start of the next line, which
 // pushes that line's own words a word (4 pixels) right.
 //
-// Layer 1 is on top: 8bpp 8x8 tiles at 1x, in bars of 4 pixels, one word each, light then dark, 8 colours across.
-// Layer 0 is under it, all hidden, 1bpp 8x8 tiles to start with: it's only there to take VRAM time. Layer 0 is
-// scrolled 7 pixels and layer 1 6, so each line has a part tile at each end, a word more to fetch.
+// Layer 1 is on top: 8bpp 8x8 tiles at 1x, in stripes one word (4 pixels) wide, light then dark. Layer 0 is under it,
+// all hidden: it's only there to take VRAM time. Layer 0 is scrolled 7 pixels and layer 1 6, so each line has a part
+// tile at each end, a word more to fetch. The stripes' colour gives layer 0's mode: blue 1bpp, green 2bpp, orange
+// 4bpp, purple 8bpp.
 //
 // Whether layer 1 runs out depends on how the two layers' fetches fall against each other, not just how much they
-// fetch. This setup is the one VeraTest's layer_starved_l0_text uses, and in a simulation of VERA's Verilog
-// (v0.3.2) layer 1 gets to x 637 of 640 on every line with layer 0 on, and finishes with it off. The word it was
-// part way through is drawn first on the next line, left of the screen, which pushes the whole of layer 1 4 pixels
-// right: in the simulation the bars are exactly 4 pixels further right with layer 0 on than off.
+// fetch. This setup is VeraTest's layer_starved_l0_text. In a simulation of VERA's Verilog (v0.3.2), with layer 0 at
+// 1bpp and on, layer 1 gets to x 637 of 640 on every line; the word it was part way through is drawn first on the next
+// line, left of the screen, which pushes the whole of layer 1 4 pixels right. On hardware the stripes do move 4
+// pixels when layer 0 goes on. BitMagic's emulator says that with layer 0 at 8bpp layer 1 keeps up (both fetch a word
+// every 4 clocks and take turns).
 //
 // The display starts 16 lines down so the border shows at the top: red with layer 0 on, green with it off.
 //
-// Before layer 0 goes on, layer 1 shows two frames of all-red tiles, so its line buffers are red to start with: a
-// pixel layer 1 doesn't reach after that should stay red. BitMagic's emulator shows a red strip 2 pixels wide at the
-// right; the Verilog simulation doesn't, which isn't understood yet. Keys:
+// Before layer 0 goes on, layer 1 shows two frames of tiles all in the marker colour, so its line buffers hold it to
+// start with: a pixel layer 1 doesn't reach after that keeps it. The marker colour flashes white and black. BitMagic's
+// emulator shows a flashing line 2 pixels wide at the right; the Verilog simulation doesn't, which isn't understood
+// yet. Keys:
 //
-//   SPACE  layer 0 on or off (the border is red with it on, green off)
-//   D      layer 0's colour depth: 1bpp, 2bpp, 4bpp, 8bpp in turn (the border flashes white)
-//   S      layer 1's fine scroll, 0 to 7 in turn (the border flashes white)
+//   SPACE  layer 0 on or off (the strip at the top is red with it on, green off)
+//   D      layer 0's mode: 1bpp, 2bpp, 4bpp, 8bpp in turn (the stripes change colour)
 //   C      the CPU writing VRAM all the time too (it has the bus first)
 //   Q      quit
-//
-// What to look for: the bars jumping 4 pixels right as SPACE turns layer 0 on, and back as it goes off; maybe a red
-// strip at the right. The emulator says layer 1 keeps up with layer 0 at 8bpp (both fetch a word every 4 clocks and
-// take turns), so there shouldn't be a jump then.
 
 void say(string text)
 {
@@ -65,10 +63,10 @@ BM.X16Header();
 .const L1TILEBASE $9f36
 
 .const L0SCROLL 7         ; layer 0's fine scroll
-.const L1SCROLL 6         ; layer 1's to start with
-.const RED 32             ; a bright red, set_colours
+.const L1SCROLL 6         ; layer 1's
+.const MARK 32            ; the marker colour, flashing white and black
 .const TILES_BARS $80       ; $10000 / 2048, 8x8: the bars
-.const TILES_RED $88        ; $11000: all red
+.const TILES_MARK $88       ; $11000: all marker colour
 
 .segment ZP $22 $5d
     .padvar ushort pp       ; print's text
@@ -76,7 +74,7 @@ BM.X16Header();
     .padvar byte depth      ; layer 0's colour depth, 0 to 3
     .padvar byte cpu        ; the CPU writing VRAM
     .padvar byte flash      ; frames of white border left
-    .padvar byte l1scroll   ; layer 1's fine scroll, 0 to 7
+    .padvar byte tick       ; frames, for the marker's flashing
 .endsegment
 
 .segment BSS $8000 $0100
@@ -89,15 +87,16 @@ BM.X16Header();
     jsr CINT
     say("LAYER STARVING TEST, VERA ");
     jsr print_version
-    say("\r \rLAYER 1: 8BPP TILES IN BARS OF 4 PIXELS, 1X.\r");
-    say("LAYER 0: 1BPP, HIDDEN UNDER IT, FOR VRAM LOAD.\r \r");
-    say("VERA'S VERILOG SAYS THAT WITH LAYER 0 ON,\r");
-    say("LAYER 1 CAN'T FINISH ITS LINES, AND THE BARS\r");
-    say("JUMP 4 PIXELS RIGHT. MAYBE A RED STRIP SHOWS\r");
-    say("AT THE RIGHT TOO. AT 8BPP IT SHOULD KEEP UP.\r \r");
-    say("SPACE  LAYER 0 ON/OFF (BORDER RED ON, GREEN OFF)\r");
-    say("D      LAYER 0 1/2/4/8BPP (BORDER FLASHES WHITE)\r");
-    say("S      LAYER 1 SCROLL 0-7 (BORDER FLASHES WHITE)\r");
+    say("\r \rLAYER 1: 8BPP TILES AT 1X, IN STRIPES ONE\r");
+    say("WORD (4 PIXELS) WIDE, LIGHT THEN DARK.\r");
+    say("LAYER 0: HIDDEN UNDER IT, ONLY TO USE VRAM TIME.\r \r");
+    say("THE STRIPES' COLOUR IS LAYER 0'S MODE:\r");
+    say("  BLUE 1BPP, GREEN 2BPP, ORANGE 4BPP, PURPLE 8BPP\r \r");
+    say("IF LAYER 1 RUNS OUT OF TIME ON A LINE, THE\r");
+    say("STRIPES MOVE 4 PIXELS RIGHT, AND ANY PIXELS IT\r");
+    say("DIDN'T DRAW FLASH WHITE.\r \r");
+    say("SPACE  LAYER 0 ON/OFF (TOP STRIP RED ON, GREEN OFF)\r");
+    say("D      LAYER 0'S MODE\r");
     say("C      THE CPU WRITING VRAM TOO\r");
     say("Q      QUIT\r \r");
     say("PRESS A KEY TO START.\r");
@@ -109,8 +108,6 @@ BM.X16Header();
     stz depth
     stz cpu
     stz flash
-    lda #L1SCROLL
-    sta l1scroll
 
     sei
     stz CTRL
@@ -141,14 +138,16 @@ BM.X16Header();
     bne scroll
     lda #L0SCROLL
     sta $9f30
-    lda l1scroll
+    lda #L1SCROLL
     sta $9f37
     jsr set_colours
+    jsr set_stripes
     jsr show_layers
     cli
 
 .frame:
     wai                     ; to the KERNAL's VSYNC interrupt, once a frame
+    jsr flash_marker
     lda flash
     beq +no_flash
     dec flash
@@ -167,8 +166,6 @@ BM.X16Header();
     beq next_depth
     cmp #$43                ; C
     beq toggle_cpu
-    cmp #$53                ; S
-    beq next_scroll
     cmp #$51                ; Q
     bne frame
 
@@ -201,11 +198,8 @@ BM.X16Header();
     lda depth
     ora #$10                ; map 64x32
     sta L0CONFIG
-    lda #$01                ; white
-    sta DCBORDER
-    lda #30
-    sta flash
-    jsr show_layers         ; red frame first again, so the strip shows from scratch
+    jsr set_stripes
+    jsr show_layers         ; marker frames first again, so undrawn pixels show from scratch
     cli
     jmp frame
 
@@ -214,31 +208,15 @@ BM.X16Header();
     eor #1
     sta cpu
     jmp frame
-
-.next_scroll:
-    lda l1scroll
-    inc
-    and #7
-    sta l1scroll
-    sei
-    stz CTRL
-    sta $9f37
-    lda #$01                ; white
-    sta DCBORDER
-    lda #30
-    sta flash
-    jsr show_layers
-    cli
-    jmp frame
 .endproc
 
-; Turns layer 0 on or off as l0on says. Before it goes on, layer 1 draws two frames from the red tiles, so pixels it
-; doesn't reach afterwards stay red. Interrupts off.
+; Turns layer 0 on or off as l0on says. Before it goes on, layer 1 draws two frames from the marker tiles, so pixels
+; it doesn't reach afterwards stay the marker colour and flash. Interrupts off.
 .proc show_layers
     stz CTRL
     lda #$21                ; layer 1 only, VGA
     sta DCVIDEO
-    lda #TILES_RED
+    lda #TILES_MARK
     sta L1TILEBASE
     jsr next_frame
     jsr next_frame          ; both line buffers, a whole frame of each
@@ -266,6 +244,59 @@ BM.X16Header();
 .green:
     lda #$05
     sta DCBORDER
+    rts
+.endproc
+
+; Colours 16 and 17, the stripes' light and dark, from layer 0's mode.
+.proc set_stripes
+    stz CTRL
+    lda #$20                ; $1FA20: colour 16
+    sta ADDRL
+    lda #$fa
+    sta ADDRM
+    lda #$11
+    sta ADDRH
+    lda depth
+    asl
+    asl
+    tax
+    ldy #4
+.copy:
+    lda stripes, x
+    sta DATA0
+    inx
+    dey
+    bne copy
+    rts
+
+.stripes:                   ; light then dark, each GB then R
+    .byte $4c, $00, $26, $00    ; 1bpp: blue
+    .byte $a2, $02, $51, $01    ; 2bpp: green
+    .byte $40, $0b, $20, $06    ; 4bpp: orange
+    .byte $0b, $07, $06, $04    ; 8bpp: purple
+.endproc
+
+; The marker colour: white for 8 frames, black for 8.
+.proc flash_marker
+    inc tick
+    stz CTRL
+    lda #$40                ; $1FA40: colour 32
+    sta ADDRL
+    lda #$fa
+    sta ADDRM
+    lda #$11
+    sta ADDRH
+    lda tick
+    and #8
+    beq +black
+    lda #$ff
+    sta DATA0
+    lda #$0f
+    sta DATA0
+    rts
+.black:
+    stz DATA0
+    stz DATA0
     rts
 .endproc
 
@@ -300,13 +331,13 @@ BM.X16Header();
 .endproc
 
 ; ---------------------------------------------------------------------------------------------------------------------
-; VRAM, once: layer 1's map, layer 0's map, the bar tiles and the red tiles.
+; VRAM, once: layer 1's map, layer 0's map, the bar tiles and the marker tiles.
 
 .proc setup_vram
     sei
     stz CTRL
 
-    ; layer 1's map at $00000, 64x32: tile (column & 7), so 8 colours across, then layer 0's at $01000: tile 0
+    ; layer 1's map at $00000, 64x32, and layer 0's at $01000: tile 0 everywhere
     stz ADDRL
     stz ADDRM
     lda #$10                ; increment 1
@@ -315,9 +346,7 @@ BM.X16Header();
 .map1_page:
     ldx #0
 .map1_entry:
-    txa
-    and #7
-    sta DATA0
+    stz DATA0               ; tile 0
     stz DATA0
     inx
     bne map1_entry
@@ -361,26 +390,26 @@ BM.X16Header();
     cpx #8
     bne tile
 
-    ; the red tiles at $11000: eight tiles of 64 bytes
+    ; the marker tiles at $11000: eight tiles of 64 bytes
     stz ADDRL
     lda #$10
     sta ADDRM
     ldy #2
-.red_page:
+.mark_page:
     ldx #0
-.red_byte:
-    lda #RED
+.mark_byte:
+    lda #MARK
     sta DATA0
     inx
-    bne red_byte
+    bne mark_byte
     dey
-    bne red_page
+    bne mark_page
 
     cli
     rts
 .endproc
 
-; Colours 16 to 31: light then dark of 8 colours, then 32: red. Each time, as CINT puts the palette back.
+; Colours 16 to 31: light then dark of 8 dim colours, then 32: the marker. Each time, as CINT puts the palette back.
 .proc set_colours
     lda #$20                ; $1FA20: colour 16
     sta ADDRL
@@ -397,16 +426,16 @@ BM.X16Header();
     bne colour
     rts
 
-.colours:                   ; light then dark, each GB then R
-    .byte $80, $0f, $40, $08    ; orange
-    .byte $f0, $0f, $80, $08    ; yellow
-    .byte $f0, $00, $80, $00    ; green
-    .byte $ff, $00, $88, $00    ; cyan
-    .byte $0f, $00, $08, $00    ; blue
-    .byte $0f, $0f, $08, $08    ; magenta
-    .byte $ff, $0f, $88, $08    ; white
-    .byte $84, $0c, $42, $06    ; brown
-    .byte $00, $0f              ; 32: red
+.colours:                   ; light then dark, each GB then R, all dim so the flashing marker stands out
+    .byte $40, $08, $20, $04    ; orange
+    .byte $80, $08, $40, $04    ; yellow
+    .byte $80, $00, $40, $00    ; green
+    .byte $88, $00, $44, $00    ; cyan
+    .byte $08, $00, $04, $00    ; blue
+    .byte $08, $08, $04, $04    ; magenta
+    .byte $88, $08, $44, $04    ; grey
+    .byte $42, $06, $21, $03    ; brown
+    .byte $ff, $0f              ; 32: the marker, white (flashed by flash_marker)
 .endproc
 
 ; ---------------------------------------------------------------------------------------------------------------------
