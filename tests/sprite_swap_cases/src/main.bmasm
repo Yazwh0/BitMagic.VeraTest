@@ -11,8 +11,7 @@ import BM="bm.bmasm";
 // Under the ends of the 4bpp 64x8 band (line 48, from x 560) and the 8bpp 32x8 band (line 80, from x 448), where the
 // pixel drawn after the swap lands, is a 64x8 sprite with the same collision mask as the bands, so they only collide
 // through that pixel: behind the band's sprites (z 1) and level with them (z 3), for that pixel's depth and collision.
-// Bands 1 and 2 run out between fetches, so they have no such pixel. The collisions are read before the second STP,
-// with IEN's sprite collision interrupt on (interrupts stay off).
+// Bands 1 and 2 run out between fetches, so they have no such pixel. The collisions are read before the second STP.
 
 // The setup (images, colours) is hardware/sprbudget's.
 
@@ -83,8 +82,6 @@ BM.X16Header();
     stz CTRL
     lda #$41                ; sprites only, VGA
     sta DCVIDEO
-    lda #$05                ; IEN: VSYNC and sprite collisions, as the emulator only sets ISR's collision bits then
-    sta $9f26
 
     ; wait for vertical blank, so the line the emulator is drawing when it stops for the snapshot is off screen
     lda #$01
