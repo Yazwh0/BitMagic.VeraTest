@@ -1,1 +1,0 @@
-a layer turned on mid-line restarts its line as VERA does, but finishes 2 pixels short (as timing_write_cycle_layer)
