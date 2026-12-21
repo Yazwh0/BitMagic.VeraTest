@@ -1,1 +1,0 @@
-a tile word in flight when the colour depth changes is drawn differently: VERA draws it in the new mode from data fetched in the old one
