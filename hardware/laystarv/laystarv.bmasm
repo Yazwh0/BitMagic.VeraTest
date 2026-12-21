@@ -1,0 +1,517 @@
+import BM="bm.bmasm";
+
+// LAYSTARV: a layer VERA can't finish in a line, on a real X16.
+//
+// Each layer fetches its line from VRAM a 32-bit word at a time, and draws a pixel a clock from the words it has. The
+// VRAM bus serves the CPU first, then layer 0, then layer 1, then the sprites, and a line has about 800 clocks for
+// 640 pixels. 8bpp tiles give only 4 pixels a word, so with both layers on at 1x, layer 1 waits on the bus often
+// enough that it runs out of line before the right-hand edge. Its line buffer keeps what was there before at the
+// pixels it doesn't reach, and VERA draws the word it was part way through at the start of the next line, which
+// pushes that line's own words a word (4 pixels) right.
+//
+// Layer 1 is on top: 8bpp 8x8 tiles at 1x, in bars of 4 pixels, one word each, light then dark, 8 colours across.
+// Layer 0 is under it, all hidden, 1bpp 8x8 tiles to start with: it's only there to take VRAM time. Layer 0 is
+// scrolled 7 pixels and layer 1 6, so each line has a part tile at each end, a word more to fetch.
+//
+// Whether layer 1 runs out depends on how the two layers' fetches fall against each other, not just how much they
+// fetch. This setup is the one VeraTest's layer_starved_l0_text uses, and in a simulation of VERA's Verilog
+// (v0.3.2) layer 1 gets to x 637 of 640 on every line with layer 0 on, and finishes with it off. The word it was
+// part way through is drawn first on the next line, left of the screen, which pushes the whole of layer 1 4 pixels
+// right: in the simulation the bars are exactly 4 pixels further right with layer 0 on than off.
+//
+// The display starts 16 lines down so the border shows at the top: red with layer 0 on, green with it off.
+//
+// Before layer 0 goes on, layer 1 shows two frames of all-red tiles, so its line buffers are red to start with: a
+// pixel layer 1 doesn't reach after that should stay red. BitMagic's emulator shows a red strip 2 pixels wide at the
+// right; the Verilog simulation doesn't, which isn't understood yet. Keys:
+//
+//   SPACE  layer 0 on or off (the border is red with it on, green off)
+//   D      layer 0's colour depth: 1bpp, 2bpp, 4bpp, 8bpp in turn (the border flashes white)
+//   S      layer 1's fine scroll, 0 to 7 in turn (the border flashes white)
+//   C      the CPU writing VRAM all the time too (it has the bus first)
+//   Q      quit
+//
+// What to look for: the bars jumping 4 pixels right as SPACE turns layer 0 on, and back as it goes off; maybe a red
+// strip at the right. The emulator says layer 1 keeps up with layer 0 at 8bpp (both fetch a word every 4 clocks and
+// take turns), so there shouldn't be a jump then.
+
+void say(string text)
+{
+    jsr print
+    BM.Petscii(text);
+}
+
+BM.X16Header();
+    jmp main
+
+.const CHROUT $ffd2
+.const GETIN $ffe4
+.const CINT $ff81
+
+.const ADDRL $9f20
+.const ADDRM $9f21
+.const ADDRH $9f22
+.const DATA0 $9f23
+.const CTRL $9f25
+.const DCVIDEO $9f29
+.const DCHSCALE $9f2a
+.const DCVSCALE $9f2b
+.const DCBORDER $9f2c
+.const L0CONFIG $9f2d
+.const L0MAPBASE $9f2e
+.const L0TILEBASE $9f2f
+.const L1CONFIG $9f34
+.const L1MAPBASE $9f35
+.const L1TILEBASE $9f36
+
+.const L0SCROLL 7         ; layer 0's fine scroll
+.const L1SCROLL 6         ; layer 1's to start with
+.const RED 32             ; a bright red, set_colours
+.const TILES_BARS $80       ; $10000 / 2048, 8x8: the bars
+.const TILES_RED $88        ; $11000: all red
+
+.segment ZP $22 $5d
+    .padvar ushort pp       ; print's text
+    .padvar byte l0on       ; layer 0 on
+    .padvar byte depth      ; layer 0's colour depth, 0 to 3
+    .padvar byte cpu        ; the CPU writing VRAM
+    .padvar byte flash      ; frames of white border left
+    .padvar byte l1scroll   ; layer 1's fine scroll, 0 to 7
+.endsegment
+
+.segment BSS $8000 $0100
+    .padvar ushort count
+    .padvar byte digit_started
+.endsegment
+
+.proc main
+    jsr setup_vram
+    jsr CINT
+    say("LAYER STARVING TEST, VERA ");
+    jsr print_version
+    say("\r \rLAYER 1: 8BPP TILES IN BARS OF 4 PIXELS, 1X.\r");
+    say("LAYER 0: 1BPP, HIDDEN UNDER IT, FOR VRAM LOAD.\r \r");
+    say("VERA'S VERILOG SAYS THAT WITH LAYER 0 ON,\r");
+    say("LAYER 1 CAN'T FINISH ITS LINES, AND THE BARS\r");
+    say("JUMP 4 PIXELS RIGHT. MAYBE A RED STRIP SHOWS\r");
+    say("AT THE RIGHT TOO. AT 8BPP IT SHOULD KEEP UP.\r \r");
+    say("SPACE  LAYER 0 ON/OFF (BORDER RED ON, GREEN OFF)\r");
+    say("D      LAYER 0 1/2/4/8BPP (BORDER FLASHES WHITE)\r");
+    say("S      LAYER 1 SCROLL 0-7 (BORDER FLASHES WHITE)\r");
+    say("C      THE CPU WRITING VRAM TOO\r");
+    say("Q      QUIT\r \r");
+    say("PRESS A KEY TO START.\r");
+.wait:
+    jsr GETIN
+    beq wait
+
+    stz l0on
+    stz depth
+    stz cpu
+    stz flash
+    lda #L1SCROLL
+    sta l1scroll
+
+    sei
+    stz CTRL
+    lda #$80                ; 1x
+    sta DCHSCALE
+    sta DCVSCALE
+    lda #$02                ; DCSEL 1: the display starts 16 lines down, so the border shows at the top
+    sta CTRL
+    lda #8
+    sta $9f2b
+    stz CTRL
+    lda #$13                ; layer 1: map 64x32, 8bpp tiles
+    sta L1CONFIG
+    lda #$10                ; layer 0: map 64x32, 1bpp tiles
+    sta L0CONFIG
+    lda #$08                ; layer 0's map at $01000, layer 1's at $00000
+    sta L0MAPBASE
+    stz L1MAPBASE
+    lda #TILES_BARS
+    sta L0TILEBASE
+    sta L1TILEBASE
+    ldx #0                  ; scrolled a few pixels, so each line has a part tile at each end
+.scroll:
+    stz $9f30, x
+    stz $9f37, x
+    inx
+    cpx #4
+    bne scroll
+    lda #L0SCROLL
+    sta $9f30
+    lda l1scroll
+    sta $9f37
+    jsr set_colours
+    jsr show_layers
+    cli
+
+.frame:
+    wai                     ; to the KERNAL's VSYNC interrupt, once a frame
+    lda flash
+    beq +no_flash
+    dec flash
+    bne +no_flash
+    jsr set_border
+.no_flash:
+    lda cpu
+    beq +key
+    jsr cpu_writes
+.key:
+    jsr GETIN
+    beq frame
+    cmp #$20                ; SPACE
+    beq toggle_l0
+    cmp #$44                ; D
+    beq next_depth
+    cmp #$43                ; C
+    beq toggle_cpu
+    cmp #$53                ; S
+    beq next_scroll
+    cmp #$51                ; Q
+    bne frame
+
+    sei
+    lda #$02                ; DCSEL 1: the display from line 0 again
+    sta CTRL
+    stz $9f2b
+    stz CTRL
+    lda #$21                ; layer 1 and VGA, as CINT expects
+    sta DCVIDEO
+    cli
+    jmp CINT
+
+.toggle_l0:
+    lda l0on
+    eor #1
+    sta l0on
+    sei
+    jsr show_layers
+    cli
+    jmp frame
+
+.next_depth:
+    lda depth
+    inc
+    and #3
+    sta depth
+    sei
+    stz CTRL
+    lda depth
+    ora #$10                ; map 64x32
+    sta L0CONFIG
+    lda #$01                ; white
+    sta DCBORDER
+    lda #30
+    sta flash
+    jsr show_layers         ; red frame first again, so the strip shows from scratch
+    cli
+    jmp frame
+
+.toggle_cpu:
+    lda cpu
+    eor #1
+    sta cpu
+    jmp frame
+
+.next_scroll:
+    lda l1scroll
+    inc
+    and #7
+    sta l1scroll
+    sei
+    stz CTRL
+    sta $9f37
+    lda #$01                ; white
+    sta DCBORDER
+    lda #30
+    sta flash
+    jsr show_layers
+    cli
+    jmp frame
+.endproc
+
+; Turns layer 0 on or off as l0on says. Before it goes on, layer 1 draws two frames from the red tiles, so pixels it
+; doesn't reach afterwards stay red. Interrupts off.
+.proc show_layers
+    stz CTRL
+    lda #$21                ; layer 1 only, VGA
+    sta DCVIDEO
+    lda #TILES_RED
+    sta L1TILEBASE
+    jsr next_frame
+    jsr next_frame          ; both line buffers, a whole frame of each
+    lda #TILES_BARS
+    sta L1TILEBASE
+    lda l0on
+    beq +off
+    lda #$31                ; both layers
+    sta DCVIDEO
+.off:
+    lda flash
+    bne +done
+    jmp set_border
+.done:
+    rts
+.endproc
+
+.proc set_border
+    stz CTRL
+    lda l0on
+    beq +green
+    lda #$02                ; red
+    sta DCBORDER
+    rts
+.green:
+    lda #$05
+    sta DCBORDER
+    rts
+.endproc
+
+; Waits for VSYNC with interrupts off: ISR bit 0 is set every frame whatever IEN says.
+.proc next_frame
+    lda #$01
+    sta $9f27               ; clear VSYNC
+.wait:
+    lda $9f27
+    and #$01
+    beq wait
+    rts
+.endproc
+
+; Most of a frame of VRAM writes, 9 cycles apart, to an unused byte.
+.proc cpu_writes
+    stz CTRL
+    lda #$ff
+    sta ADDRL
+    sta ADDRM
+    stz ADDRH               ; $0FFFF, no increment
+    ldy #48
+.page:
+    ldx #0
+.write:
+    sta DATA0
+    dex
+    bne write
+    dey
+    bne page
+    rts
+.endproc
+
+; ---------------------------------------------------------------------------------------------------------------------
+; VRAM, once: layer 1's map, layer 0's map, the bar tiles and the red tiles.
+
+.proc setup_vram
+    sei
+    stz CTRL
+
+    ; layer 1's map at $00000, 64x32: tile (column & 7), so 8 colours across, then layer 0's at $01000: tile 0
+    stz ADDRL
+    stz ADDRM
+    lda #$10                ; increment 1
+    sta ADDRH
+    ldy #8                  ; 2048 entries
+.map1_page:
+    ldx #0
+.map1_entry:
+    txa
+    and #7
+    sta DATA0
+    stz DATA0
+    inx
+    bne map1_entry
+    dey
+    bne map1_page
+    ldy #16                 ; layer 0's 4096 bytes
+.map0_page:
+    ldx #0
+.map0_byte:
+    stz DATA0
+    inx
+    bne map0_byte
+    dey
+    bne map0_page
+
+    ; the bar tiles at $10000: tile t is colour 16 + 2t for pixels 0-3 and 17 + 2t for 4-7, on every line
+    stz ADDRL
+    stz ADDRM
+    lda #$11
+    sta ADDRH
+    ldx #0                  ; tile
+.tile:
+    ldy #8                  ; lines
+.line:
+    txa
+    asl
+    clc
+    adc #16
+    sta DATA0
+    sta DATA0
+    sta DATA0
+    sta DATA0
+    inc
+    sta DATA0
+    sta DATA0
+    sta DATA0
+    sta DATA0
+    dey
+    bne line
+    inx
+    cpx #8
+    bne tile
+
+    ; the red tiles at $11000: eight tiles of 64 bytes
+    stz ADDRL
+    lda #$10
+    sta ADDRM
+    ldy #2
+.red_page:
+    ldx #0
+.red_byte:
+    lda #RED
+    sta DATA0
+    inx
+    bne red_byte
+    dey
+    bne red_page
+
+    cli
+    rts
+.endproc
+
+; Colours 16 to 31: light then dark of 8 colours, then 32: red. Each time, as CINT puts the palette back.
+.proc set_colours
+    lda #$20                ; $1FA20: colour 16
+    sta ADDRL
+    lda #$fa
+    sta ADDRM
+    lda #$11
+    sta ADDRH
+    ldx #0
+.colour:
+    lda colours, x
+    sta DATA0
+    inx
+    cpx #34
+    bne colour
+    rts
+
+.colours:                   ; light then dark, each GB then R
+    .byte $80, $0f, $40, $08    ; orange
+    .byte $f0, $0f, $80, $08    ; yellow
+    .byte $f0, $00, $80, $00    ; green
+    .byte $ff, $00, $88, $00    ; cyan
+    .byte $0f, $00, $08, $00    ; blue
+    .byte $0f, $0f, $08, $08    ; magenta
+    .byte $ff, $0f, $88, $08    ; white
+    .byte $84, $0c, $42, $06    ; brown
+    .byte $00, $0f              ; 32: red
+.endproc
+
+; ---------------------------------------------------------------------------------------------------------------------
+; Output
+
+.proc print
+    pla
+    sta pp
+    pla
+    sta pp+1
+.next:
+    inc pp
+    bne +ok
+    inc pp+1
+.ok:
+    lda (pp)
+    beq done
+    jsr CHROUT
+    bra next
+.done:
+    lda pp+1
+    pha
+    lda pp
+    pha
+    rts
+.endproc
+
+; A (low) and X (high) in decimal.
+.proc print_dec16
+    sta count
+    stx count+1
+    stz digit_started
+    ldx #0
+.next_power:
+    ldy #0
+.subtract:
+    lda count
+    sec
+    sbc powers, x
+    pha
+    lda count+1
+    sbc powers+1, x
+    bcc +done_digit
+    sta count+1
+    pla
+    sta count
+    iny
+    bra subtract
+.done_digit:
+    pla
+    tya
+    bne +show
+    lda digit_started
+    bne +show
+    cpx #8
+    bne +skip
+.show:
+    tya
+    ora #$30
+    jsr CHROUT
+    lda #1
+    sta digit_started
+.skip:
+    inx
+    inx
+    cpx #10
+    bne next_power
+    rts
+.powers:
+    .word 10000, 1000, 100, 10, 1
+.endproc
+
+; VERA's version, read with DCSEL 63. Leaves CTRL as it was.
+.proc print_version
+    lda CTRL
+    pha
+    lda #%01111110
+    sta CTRL
+    lda $9f29
+    cmp #$56                ; V
+    bne unknown
+    lda $9f2a
+    ldx $9f2b
+    ldy $9f2c
+    sta count
+    pla
+    sta CTRL
+    phy
+    phx
+    lda count
+    ldx #0
+    jsr print_dec16
+    lda #$2e
+    jsr CHROUT
+    pla
+    ldx #0
+    jsr print_dec16
+    lda #$2e
+    jsr CHROUT
+    pla
+    ldx #0
+    jmp print_dec16
+.unknown:
+    pla
+    sta CTRL
+    say("OF UNKNOWN VERSION");
+    rts
+.endproc
