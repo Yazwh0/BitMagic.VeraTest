@@ -1,0 +1,1 @@
+the emulator fetches a layer's tiles slightly ahead of VERA, so a tile base change part way along a line can split the line a few pixels earlier (as timing_write_scroll)

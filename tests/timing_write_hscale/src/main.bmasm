@@ -1,0 +1,103 @@
+import BM="bm.bmasm";
+
+// When a write to DC_HSCALE shows. Layer 0 is 1bpp 8x8 tiles, each 4 pixels on and 4 off. Around line 300 DC_HSCALE
+// goes to 64 (2x) and back to 128 a couple of lines later. The composer steps through the line buffer by the scale
+// as the beam goes, so a write part way along a line should change the step from that dot.
+//
+// beam-sync: the RTL starts at the same place in the frame as the emulator, and the frame compared is the one the
+// writes are made in. The first STP is just after line 480 (VSYNC's interrupt), the second around line 500 of the
+// next frame.
+
+BM.X16Header();
+
+    sei
+    stz $9F25
+    lda #$01
+    sta $9F29
+
+    ; the map at $00000, 32x32: tile 0, colour 1 on 0
+    stz $9F20
+    stz $9F21
+    lda #$10
+    sta $9F22
+    ldx #0
+    ldy #8
+.map:
+    stz $9F23
+    lda #$01
+    sta $9F23
+    inx
+    bne map
+    dey
+    bne map
+    ; tile 0 at $10000: solid
+    stz $9F20
+    stz $9F21
+    lda #$11
+    sta $9F22
+    lda #$FF
+    ldx #8
+.solid:
+    sta $9F23
+    dex
+    bne solid
+    ; tile 0 at $10800: stripes, 4 on and 4 off
+    stz $9F20
+    lda #$08
+    sta $9F21
+    lda #$F0
+    ldx #8
+.stripes:
+    sta $9F23
+    dex
+    bne stripes
+
+    stz $9F2D           ; 32x32 map, 1bpp tiles
+    stz $9F2E           ; map at $00000
+    lda #$84       ; tiles: $80 solid, $84 stripes
+    sta $9F2F
+    stz $9F30
+    stz $9F31
+    lda #$02
+    sta $9F2C           ; border red
+    lda #$11
+    sta $9F29           ; layer 0 on
+
+    lda #$01
+    sta $9F26
+    jsr vsync
+    jsr vsync
+
+    stp                 ; the start: line 480
+
+    ldy #60             ; to about line 300
+    jsr wait_lines
+    lda #64             ; HSCALE 2x
+    sta $9F2A
+    ldy #2
+    jsr wait_lines
+    lda #128
+    sta $9F2A
+    ldy #47             ; to about line 500
+    jsr wait_lines
+
+    stp                 ; the end
+
+.vsync:
+    lda #$01
+    sta $9F27
+.wait_vsync:
+    lda $9F27
+    and #$01
+    beq wait_vsync
+    rts
+
+// Y x 1,286 cycles, about 5 lines each
+.wait_lines:
+    ldx #0
+.wait_inner:
+    dex
+    bne wait_inner
+    dey
+    bne wait_lines
+    rts
