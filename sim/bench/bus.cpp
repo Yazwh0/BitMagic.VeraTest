@@ -30,6 +30,10 @@
 //   poke <file>           set state that can't be reached over the bus: lines of 'fx_cache <hex>', 'fx_accumulator <hex>'
 //   signal <name> <value> check a signal inside VERA (hex), e.g. 'signal fpga_boot_image_r 2'. A mismatch is a failure,
 //                         as is a name this VERA doesn't have. The name is from top.v, or deeper with dots
+//   watch <file> <line> <x> <clocks> <signal>...
+//                         from when VERA's beam (video_vga's x_counter and y_counter) next reaches x on that line, write
+//                         the signals' values (hex, named as for 'signal') every clock for that many clocks, one a line
+//                         with y and x first. Logged as the clock runs, so follow it with something that runs it on
 //   print <text>          print a line
 // File names are relative to the script. Exits 1 if any read didn't match, or on an error.
 //
@@ -138,10 +142,52 @@ static void captureVideo()
     videoClocks++;
 }
 
+// 'watch': signals logged every clock for a stretch of the beam
+static std::string watchPath;
+static int watchLine = -1, watchX = 0, watchLeft = 0;
+static std::vector<std::string> watchNames;
+static std::vector<vpiHandle> watchHandles;
+static FILE* watchFile = nullptr;
+
+static void captureWatch()
+{
+    int x = tb->tb_bus__DOT__top__DOT__video_vga__DOT__x_counter;
+    int y = tb->tb_bus__DOT__top__DOT__video_vga__DOT__y_counter;
+    if (!watchFile)
+    {
+        if (watchLine < 0 || x != watchX || y != watchLine)
+            return;
+        watchFile = fopen(watchPath.c_str(), "w");
+        if (!watchFile)
+            throw std::runtime_error("can't write " + watchPath);
+        fprintf(watchFile, "y x");
+        for (auto& n : watchNames)
+            fprintf(watchFile, " %s", n.c_str());
+        fprintf(watchFile, "\n");
+    }
+    fprintf(watchFile, "%d %d", y, x);
+    for (auto h : watchHandles)
+    {
+        s_vpi_value v;
+        v.format = vpiIntVal;
+        vpi_get_value(h, &v);
+        fprintf(watchFile, " %X", (unsigned)v.value.integer);
+    }
+    fprintf(watchFile, "\n");
+    if (--watchLeft == 0)
+    {
+        fclose(watchFile);
+        watchFile = nullptr;
+        watchLine = -1;
+        printf("wrote %s\n", watchPath.c_str());
+    }
+}
+
 static void onPosedge()
 {
     captureAudio();
     captureVideo();
+    captureWatch();
     bool vsync = tb->vga_vsync;
     bool vsyncStart = vsyncPrev && !vsync;
     vsyncPrev = vsync;
@@ -487,6 +533,27 @@ static void run(const std::string& script)
             {
                 printf("%s:%d: signal %s is %X, expected %s\n", script.c_str(), lineNumber, a.c_str(), (unsigned)v.value.integer, b.c_str());
                 failures++;
+            }
+        }
+        else if (cmd == "watch")
+        {
+            // watch <file> <line> <x> <clocks> <signal>...
+            std::istringstream rest(line.substr(line.find("watch") + 5));
+            std::string file, name;
+            int clocks;
+            rest >> file >> watchLine >> watchX >> clocks;
+            watchPath = resolve(base, file);
+            watchLeft = clocks;
+            watchNames.clear();
+            watchHandles.clear();
+            while (rest >> name)
+            {
+                std::string full = "TOP.tb_bus.top." + name;
+                vpiHandle h = vpi_handle_by_name((PLI_BYTE8*)full.c_str(), nullptr);
+                if (!h)
+                    throw std::runtime_error(script + ":" + std::to_string(lineNumber) + ": this VERA has no signal " + name);
+                watchNames.push_back(name);
+                watchHandles.push_back(h);
             }
         }
         else if (cmd == "print")
