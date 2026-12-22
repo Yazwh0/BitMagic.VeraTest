@@ -1,0 +1,225 @@
+import BM="bm.bmasm";
+
+// Layers switched on and off mid-line, again and again, with DC_VIDEO: both on, both off, then only layer 0
+// (timing_write_cycle_layer does one bitmap layer). A layer that's off can't use VRAM, so they don't finish their
+// lines, and what they still have to do when the next line starts matters. Written by hand.
+//
+//   layer 0: 1bpp tiles 16x8, map 256x128 at $1BE00, tiles at $0D000, scroll 2401,979
+//   layer 1: 2bpp tiles 16x8, map 128x32 at $15A00, tiles at $1B000, scroll 1141,3362
+//   scale: H 128, V 128
+//
+// Two lines of a layer 0 tile share a VRAM word, so a word held over a line start has the new line's pixels in it too,
+// and VERA draws those.
+//
+// VRAM $00000-$1F8FF and the palette are filled with pseudo-random bytes (seed $8F8E), and the sprite attributes
+// cleared. The first STP is the starting state, just after line 480. beam-sync: the frame compared is the one the
+// writes are made in.
+
+BM.X16Header();
+
+    sei                 ; keep the KERNAL's interrupt handler away from VERA
+    stz $9F25
+    stz $9F29           ; output off while VRAM is filled
+
+    ; VRAM $00000-$1F8FF: 505 pages of pseudo-random bytes
+    stz $9F20
+    stz $9F21
+    lda #$10            ; increment 1
+    sta $9F22
+    lda #$8E
+    sta $22
+    lda #$8F
+    sta $23
+    lda #$F9
+    sta $24
+    lda #$01
+    sta $25
+.fill_page:
+    ldx #0
+.fill_byte:
+    jsr rng
+    sta $9F23
+    dex
+    bne fill_byte
+    lda $24
+    bne fill_low
+    dec $25
+.fill_low:
+    dec $24
+    lda $24
+    ora $25
+    bne fill_page
+
+    ; the palette, $1FA00-$1FBFF: 512 pseudo-random bytes
+    stz $9F20
+    lda #$FA
+    sta $9F21
+    lda #$11            ; bank 1, increment 1
+    sta $9F22
+    ldy #2
+.palette_page:
+    ldx #0
+.palette_byte:
+    jsr rng
+    sta $9F23
+    dex
+    bne palette_byte
+    dey
+    bne palette_page
+
+    ; the sprite attributes, $1FC00-$1FFFF: cleared
+    ldy #4
+.sprite_page:
+    ldx #0
+.sprite_byte:
+    stz $9F23
+    dex
+    bne sprite_byte
+    dey
+    bne sprite_page
+
+
+    lda #$00
+    sta $9F25
+    lda #$31
+    sta $9F29
+    lda #$80
+    sta $9F2A
+    lda #$80
+    sta $9F2B
+    lda #$00
+    sta $9F2C
+    lda #$B0
+    sta $9F2D
+    lda #$DF
+    sta $9F2E
+    lda #$69
+    sta $9F2F
+    lda #$61
+    sta $9F30
+    lda #$09
+    sta $9F31
+    lda #$D3
+    sta $9F32
+    lda #$03
+    sta $9F33
+    lda #$21
+    sta $9F34
+    lda #$AD
+    sta $9F35
+    lda #$D9
+    sta $9F36
+    lda #$75
+    sta $9F37
+    lda #$04
+    sta $9F38
+    lda #$22
+    sta $9F39
+    lda #$0D
+    sta $9F3A
+
+    ; the display stops at x 636, as in timing_cpu_vram_starved
+    lda #$02
+    sta $9F25
+    lda #159
+    sta $9F2A
+    stz $9F25
+
+    ; wait for vertical blank, so the line the emulator is drawing when it stops for the snapshot is off screen
+    lda #$01
+    sta $9F27           ; clear the VSYNC flag
+.wait_vsync0:
+    lda $9F27
+    and #$01
+    beq wait_vsync0
+
+    lda #$01
+    sta $9F27           ; clear the VSYNC flag
+.wait_vsync:
+    lda $9F27
+    and #$01
+    beq wait_vsync
+
+    stp                 ; starting state
+
+    ldy #13             ; about 65 lines, to line 20 of the next frame
+.to_line_20:
+    ldx #0
+.to_line_20_inner:
+    dex
+    bne to_line_20_inner
+    dey
+    bne to_line_20
+
+    ldy #10             ; 1,340 times round, 85 cycles each: about 445 lines
+.switches:
+    ldx #134
+.switch:
+    lda #$31
+    sta $9F29
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    lda #$01
+    sta $9F29
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    lda #$11
+    sta $9F29
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    dex
+    bne switch
+    dey
+    bne switches
+
+    ldy #6              ; on to about line 500
+.to_line_500:
+    ldx #0
+.to_line_500_inner:
+    dex
+    bne to_line_500_inner
+    dey
+    bne to_line_500
+
+    stp                 ; the end: the frame the writes were made in is on the screen
+    rts
+
+; 16-bit xorshift (7, 9, 8): the next pseudo-random byte in A
+.rng:
+    lda $23
+    lsr
+    lda $22
+    ror
+    eor $23
+    sta $23
+    ror
+    eor $22
+    sta $22
+    eor $23
+    sta $23
+    rts
