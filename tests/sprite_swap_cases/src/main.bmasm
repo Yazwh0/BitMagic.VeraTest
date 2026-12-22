@@ -1,0 +1,640 @@
+import BM="bm.bmasm";
+
+// Where VERA's sprite budget runs out, and the pixel it draws after swapping line buffers (which lands in the next line's
+// buffer), in more cases than sprite_budget_bands. Each band is 8 lines of sprites side by side, as many as fit:
+//
+//   line   8  10 8bpp 64x8          line  56  10 4bpp 64x8, hflip
+//   line  24  10 8bpp 64x8, hflip   line  72  20 8bpp 32x8
+//   line  40  10 4bpp 64x8          line  88  20 4bpp 32x8, hflip
+//   line 104  40 8bpp 16x8
+//
+// Under the ends of the 4bpp 64x8 band (line 48, from x 560) and the 8bpp 32x8 band (line 80, from x 448), where the
+// pixel drawn after the swap lands, is a 64x8 sprite with the same collision mask as the bands, so they only collide
+// through that pixel: behind the band's sprites (z 1) and level with them (z 3), for that pixel's depth and collision.
+// Bands 1 and 2 run out between fetches, so they have no such pixel. The collisions are read before the second STP,
+// with IEN's sprite collision interrupt on (interrupts stay off).
+
+// The setup (images, colours) is hardware/sprbudget's.
+
+void say(string text)
+{
+    jsr print
+    BM.Petscii(text);
+}
+
+BM.X16Header();
+    jmp main
+
+.const CHROUT $ffd2
+.const GETIN $ffe4
+.const CINT $ff81
+
+.const ADDRL $9f20
+.const ADDRM $9f21
+.const ADDRH $9f22
+.const DATA0 $9f23
+.const CTRL $9f25
+.const ISR $9f27
+.const DCVIDEO $9f29
+.const DCHSCALE $9f2a
+.const DCVSCALE $9f2b
+
+.const IMAGE_8BPP_L $00     ; $10000 / 32: address bits 12:5
+.const IMAGE_8BPP_H $88     ; 8bpp, address bits 16:13
+.const IMAGE_4BPP_L $80     ; $11000 / 32
+.const IMAGE_4BPP_H $08     ; 4bpp
+.const SIZE_64X64 $f0
+.const SIZE_16X16 $50
+.const SIZE_16X8 $10
+.const SIZE_8X8 $00
+
+.segment ZP $22 $5d
+    .padvar ushort pp       ; print's text
+    .padvar ushort sx       ; add_sprite: x
+    .padvar ushort sy       ; add_sprite: y
+    .padvar byte sattr0     ; add_sprite: image address low
+    .padvar byte sattr1     ; add_sprite: image address high and colour depth
+    .padvar byte ssize      ; add_sprite: size, byte 7's top half
+    .padvar byte spal       ; add_sprite: palette offset, 2 to 15 in turn
+    .padvar byte scount     ; add_row: sprites
+    .padvar byte sstep      ; add_row: x step
+    .padvar byte sprites    ; sprites written so far
+    .padvar byte screen     ; the screen showing, 1 to 5
+.endsegment
+
+.segment BSS $8000 $0100
+    .padvar ushort count
+    .padvar byte digit_started
+.endsegment
+
+.proc main
+    jsr setup_vram
+    sei                     ; keep the KERNAL's interrupt handler away from VERA
+    lda #1
+    sta screen
+    stz CTRL
+    lda #$01                ; VGA, nothing on while it's set up
+    sta DCVIDEO
+    lda #$80                ; 1x scale
+    sta DCHSCALE
+    sta DCVSCALE
+    jsr set_colours
+    jsr write_sprites
+    stz CTRL
+    lda #$41                ; sprites only, VGA
+    sta DCVIDEO
+    lda #$05                ; IEN: VSYNC and sprite collisions, as the emulator only sets ISR's collision bits then
+    sta $9f26
+
+    ; wait for vertical blank, so the line the emulator is drawing when it stops for the snapshot is off screen
+    lda #$01
+    sta ISR                 ; clear the VSYNC flag
+.wait_vsync:
+    lda ISR
+    and #$01
+    beq wait_vsync
+
+    stp                     ; starting state
+
+    ; two and a half frames, so the emulator's screen is all drawn with these settings
+    ldy #0
+    ldx #0
+.wait:
+    dex
+    bne wait
+    dey
+    bne wait
+
+    lda ISR                 ; the sprite collisions, checked against the RTL
+    stp                     ; reference
+    rts
+.endproc
+
+; ---------------------------------------------------------------------------------------------------------------------
+; The screens, starting with screen, until a key other than 1 to 5. Interrupts stay on so the keys work: the KERNAL's
+; handler runs in the blank lines after VSYNC and doesn't touch VRAM, so it doesn't change what's being measured.
+
+.proc show
+    sei
+    stz CTRL                ; DCSEL 0, ADDRSEL 0
+    lda #$01                ; VGA, nothing on while it's set up
+    sta DCVIDEO
+    lda #$80                ; 1x scale
+    sta DCHSCALE
+    sta DCVSCALE
+
+    ; both layers: 8bpp 8x8 tiles, map 64x32 at $00000, tiles at $02000: tile 0, all transparent
+    ldx #0
+.layers:
+    lda #$13                ; map 64x32, 8bpp tiles
+    sta $9f2d, x
+    stz $9f2e, x            ; map at $00000
+    lda #$10                ; tiles at $02000, 8x8
+    sta $9f2f, x
+    stz $9f30, x            ; no scroll
+    stz $9f31, x
+    stz $9f32, x
+    stz $9f33, x
+    cpx #7
+    beq +layers_done
+    ldx #7
+    bra layers
+.layers_done:
+
+    jsr set_colours
+
+.change:                    ; screen's sprites (the marks change) and display, interrupts off
+    jsr write_sprites
+    stz CTRL
+    ldx screen
+    dex
+    lda video, x
+    sta DCVIDEO
+    cli
+
+.frame:
+    lda screen
+    cmp #5
+    beq cpu_writes
+    wai                     ; to the KERNAL's VSYNC interrupt, once a frame
+    bra key
+
+.cpu_writes:
+    stz CTRL                ; ADDR0 somewhere unused, no increment
+    stz ADDRL
+    lda #$40
+    sta ADDRM
+    stz ADDRH
+    ldx #0
+.write:
+    sta DATA0               ; 256 VRAM writes, 9 cycles apart
+    dex
+    bne write
+
+.key:
+    jsr GETIN
+    beq frame
+    cmp #$31                ; 1 to 5: that screen
+    bcc +out
+    cmp #$36
+    bcs +out
+    sec
+    sbc #$30
+    sta screen
+    sei
+    bra change
+
+.out:
+    sei
+    stz CTRL
+    lda #$01                ; all off again
+    sta DCVIDEO
+    cli
+    rts
+
+.video:                     ; DC_VIDEO for screens 1 to 5: sprites, layer 0, layer 1, VGA
+    .byte $41, $41, $51, $71, $41
+.endproc
+
+; ---------------------------------------------------------------------------------------------------------------------
+; The sprite attributes: the six bands, then screen's marks, then the rest off.
+
+.proc write_sprites
+    stz ADDRL               ; sprite attributes, $1FC00, increment 1
+    lda #$fc
+    sta ADDRM
+    lda #$11
+    sta ADDRH
+    ldx #0
+.lo:
+    lda sprite_table, x
+    sta DATA0
+    inx
+    bne lo
+.hi:
+    lda sprite_table + 256, x
+    sta DATA0
+    inx
+    bne hi
+.hi2:
+    lda sprite_table + 512, x
+    sta DATA0
+    inx
+    bne hi2
+.hi3:
+    lda sprite_table + 768, x
+    sta DATA0
+    inx
+    bne hi3
+    rts
+.endproc
+
+; the sprites, generated: see the comment at the top
+.sprite_table:
+    .byte $00, $88, $30, $02, $30, $00, $14, $3E
+    .byte $00, $88, $C0, $01, $50, $00, $1C, $32
+    .byte $00, $88, $00, $00, $08, $00, $1C, $32
+    .byte $00, $88, $40, $00, $08, $00, $1C, $33
+    .byte $00, $88, $80, $00, $08, $00, $1C, $34
+    .byte $00, $88, $C0, $00, $08, $00, $1C, $35
+    .byte $00, $88, $00, $01, $08, $00, $1C, $36
+    .byte $00, $88, $40, $01, $08, $00, $1C, $37
+    .byte $00, $88, $80, $01, $08, $00, $1C, $38
+    .byte $00, $88, $C0, $01, $08, $00, $1C, $39
+    .byte $00, $88, $00, $02, $08, $00, $1C, $3A
+    .byte $00, $88, $40, $02, $08, $00, $1C, $3B
+    .byte $00, $88, $00, $00, $18, $00, $1D, $3C
+    .byte $00, $88, $40, $00, $18, $00, $1D, $3D
+    .byte $00, $88, $80, $00, $18, $00, $1D, $3E
+    .byte $00, $88, $C0, $00, $18, $00, $1D, $3F
+    .byte $00, $88, $00, $01, $18, $00, $1D, $32
+    .byte $00, $88, $40, $01, $18, $00, $1D, $33
+    .byte $00, $88, $80, $01, $18, $00, $1D, $34
+    .byte $00, $88, $C0, $01, $18, $00, $1D, $35
+    .byte $00, $88, $00, $02, $18, $00, $1D, $36
+    .byte $00, $88, $40, $02, $18, $00, $1D, $37
+    .byte $80, $08, $00, $00, $28, $00, $1C, $38
+    .byte $80, $08, $40, $00, $28, $00, $1C, $39
+    .byte $80, $08, $80, $00, $28, $00, $1C, $3A
+    .byte $80, $08, $C0, $00, $28, $00, $1C, $3B
+    .byte $80, $08, $00, $01, $28, $00, $1C, $3C
+    .byte $80, $08, $40, $01, $28, $00, $1C, $3D
+    .byte $80, $08, $80, $01, $28, $00, $1C, $3E
+    .byte $80, $08, $C0, $01, $28, $00, $1C, $3F
+    .byte $80, $08, $00, $02, $28, $00, $1C, $32
+    .byte $80, $08, $40, $02, $28, $00, $1C, $33
+    .byte $80, $08, $00, $00, $38, $00, $1D, $34
+    .byte $80, $08, $40, $00, $38, $00, $1D, $35
+    .byte $80, $08, $80, $00, $38, $00, $1D, $36
+    .byte $80, $08, $C0, $00, $38, $00, $1D, $37
+    .byte $80, $08, $00, $01, $38, $00, $1D, $38
+    .byte $80, $08, $40, $01, $38, $00, $1D, $39
+    .byte $80, $08, $80, $01, $38, $00, $1D, $3A
+    .byte $80, $08, $C0, $01, $38, $00, $1D, $3B
+    .byte $80, $08, $00, $02, $38, $00, $1D, $3C
+    .byte $80, $08, $40, $02, $38, $00, $1D, $3D
+    .byte $00, $88, $00, $00, $48, $00, $1C, $2E
+    .byte $00, $88, $20, $00, $48, $00, $1C, $2F
+    .byte $00, $88, $40, $00, $48, $00, $1C, $22
+    .byte $00, $88, $60, $00, $48, $00, $1C, $23
+    .byte $00, $88, $80, $00, $48, $00, $1C, $24
+    .byte $00, $88, $A0, $00, $48, $00, $1C, $25
+    .byte $00, $88, $C0, $00, $48, $00, $1C, $26
+    .byte $00, $88, $E0, $00, $48, $00, $1C, $27
+    .byte $00, $88, $00, $01, $48, $00, $1C, $28
+    .byte $00, $88, $20, $01, $48, $00, $1C, $29
+    .byte $00, $88, $40, $01, $48, $00, $1C, $2A
+    .byte $00, $88, $60, $01, $48, $00, $1C, $2B
+    .byte $00, $88, $80, $01, $48, $00, $1C, $2C
+    .byte $00, $88, $A0, $01, $48, $00, $1C, $2D
+    .byte $00, $88, $C0, $01, $48, $00, $1C, $2E
+    .byte $00, $88, $E0, $01, $48, $00, $1C, $2F
+    .byte $00, $88, $00, $02, $48, $00, $1C, $22
+    .byte $00, $88, $20, $02, $48, $00, $1C, $23
+    .byte $00, $88, $40, $02, $48, $00, $1C, $24
+    .byte $00, $88, $60, $02, $48, $00, $1C, $25
+    .byte $80, $08, $00, $00, $58, $00, $1D, $26
+    .byte $80, $08, $20, $00, $58, $00, $1D, $27
+    .byte $80, $08, $40, $00, $58, $00, $1D, $28
+    .byte $80, $08, $60, $00, $58, $00, $1D, $29
+    .byte $80, $08, $80, $00, $58, $00, $1D, $2A
+    .byte $80, $08, $A0, $00, $58, $00, $1D, $2B
+    .byte $80, $08, $C0, $00, $58, $00, $1D, $2C
+    .byte $80, $08, $E0, $00, $58, $00, $1D, $2D
+    .byte $80, $08, $00, $01, $58, $00, $1D, $2E
+    .byte $80, $08, $20, $01, $58, $00, $1D, $2F
+    .byte $80, $08, $40, $01, $58, $00, $1D, $22
+    .byte $80, $08, $60, $01, $58, $00, $1D, $23
+    .byte $80, $08, $80, $01, $58, $00, $1D, $24
+    .byte $80, $08, $A0, $01, $58, $00, $1D, $25
+    .byte $80, $08, $C0, $01, $58, $00, $1D, $26
+    .byte $80, $08, $E0, $01, $58, $00, $1D, $27
+    .byte $80, $08, $00, $02, $58, $00, $1D, $28
+    .byte $80, $08, $20, $02, $58, $00, $1D, $29
+    .byte $80, $08, $40, $02, $58, $00, $1D, $2A
+    .byte $80, $08, $60, $02, $58, $00, $1D, $2B
+    .byte $00, $88, $00, $00, $68, $00, $1C, $1C
+    .byte $00, $88, $10, $00, $68, $00, $1C, $1D
+    .byte $00, $88, $20, $00, $68, $00, $1C, $1E
+    .byte $00, $88, $30, $00, $68, $00, $1C, $1F
+    .byte $00, $88, $40, $00, $68, $00, $1C, $12
+    .byte $00, $88, $50, $00, $68, $00, $1C, $13
+    .byte $00, $88, $60, $00, $68, $00, $1C, $14
+    .byte $00, $88, $70, $00, $68, $00, $1C, $15
+    .byte $00, $88, $80, $00, $68, $00, $1C, $16
+    .byte $00, $88, $90, $00, $68, $00, $1C, $17
+    .byte $00, $88, $A0, $00, $68, $00, $1C, $18
+    .byte $00, $88, $B0, $00, $68, $00, $1C, $19
+    .byte $00, $88, $C0, $00, $68, $00, $1C, $1A
+    .byte $00, $88, $D0, $00, $68, $00, $1C, $1B
+    .byte $00, $88, $E0, $00, $68, $00, $1C, $1C
+    .byte $00, $88, $F0, $00, $68, $00, $1C, $1D
+    .byte $00, $88, $00, $01, $68, $00, $1C, $1E
+    .byte $00, $88, $10, $01, $68, $00, $1C, $1F
+    .byte $00, $88, $20, $01, $68, $00, $1C, $12
+    .byte $00, $88, $30, $01, $68, $00, $1C, $13
+    .byte $00, $88, $40, $01, $68, $00, $1C, $14
+    .byte $00, $88, $50, $01, $68, $00, $1C, $15
+    .byte $00, $88, $60, $01, $68, $00, $1C, $16
+    .byte $00, $88, $70, $01, $68, $00, $1C, $17
+    .byte $00, $88, $80, $01, $68, $00, $1C, $18
+    .byte $00, $88, $90, $01, $68, $00, $1C, $19
+    .byte $00, $88, $A0, $01, $68, $00, $1C, $1A
+    .byte $00, $88, $B0, $01, $68, $00, $1C, $1B
+    .byte $00, $88, $C0, $01, $68, $00, $1C, $1C
+    .byte $00, $88, $D0, $01, $68, $00, $1C, $1D
+    .byte $00, $88, $E0, $01, $68, $00, $1C, $1E
+    .byte $00, $88, $F0, $01, $68, $00, $1C, $1F
+    .byte $00, $88, $00, $02, $68, $00, $1C, $12
+    .byte $00, $88, $10, $02, $68, $00, $1C, $13
+    .byte $00, $88, $20, $02, $68, $00, $1C, $14
+    .byte $00, $88, $30, $02, $68, $00, $1C, $15
+    .byte $00, $88, $40, $02, $68, $00, $1C, $16
+    .byte $00, $88, $50, $02, $68, $00, $1C, $17
+    .byte $00, $88, $60, $02, $68, $00, $1C, $18
+    .byte $00, $88, $70, $02, $68, $00, $1C, $19
+    .byte $00, $00, $00, $00, $00, $00, $00, $00
+    .byte $00, $00, $00, $00, $00, $00, $00, $00
+    .byte $00, $00, $00, $00, $00, $00, $00, $00
+    .byte $00, $00, $00, $00, $00, $00, $00, $00
+    .byte $00, $00, $00, $00, $00, $00, $00, $00
+    .byte $00, $00, $00, $00, $00, $00, $00, $00
+
+; A sprites in a row from x 0, X apart, with sy, sattr0, sattr1 and ssize as they are.
+.proc add_row
+    sta scount
+    stx sstep
+    stz sx
+    stz sx+1
+.next:
+    jsr add_sprite
+    clc
+    lda sx
+    adc sstep
+    sta sx
+    bcc +no_carry
+    inc sx+1
+.no_carry:
+    dec scount
+    bne next
+    rts
+.endproc
+
+; One sprite's attributes through DATA0, in front of the layers, with the next palette offset.
+.proc add_sprite
+    lda sattr0
+    sta DATA0
+    lda sattr1
+    sta DATA0
+    lda sx
+    sta DATA0
+    lda sx+1
+    sta DATA0
+    lda sy
+    sta DATA0
+    lda sy+1
+    sta DATA0
+    lda #$0c                ; z depth 3, no flips, no collisions
+    sta DATA0
+    lda spal
+    ora ssize
+    sta DATA0
+    inc sprites
+    inc spal
+    lda spal
+    cmp #16
+    bne +done
+    lda #2
+    sta spal
+.done:
+    rts
+.endproc
+
+; ---------------------------------------------------------------------------------------------------------------------
+; VRAM, once: the two sprite images, the layers' map and tile, and the sprites' colours.
+
+.proc setup_vram
+    sei
+    stz CTRL
+
+    ; 8bpp image at $10000: 64x64 in stripes of 4 pixels, colours 1 and 2
+    stz ADDRL
+    stz ADDRM
+    lda #$11                ; $1xxxx, increment 1
+    sta ADDRH
+    ldy #16                 ; 4096 bytes
+.page8:
+    ldx #0
+.byte8:
+    txa
+    and #4
+    lsr
+    lsr
+    inc                     ; 1 then 2, 4 pixels each
+    sta DATA0
+    inx
+    bne byte8
+    dey
+    bne page8
+
+    ; 4bpp image at $11000: the same, two pixels a byte
+    ldy #8                  ; 2048 bytes
+.page4:
+    ldx #0
+.byte4:
+    txa
+    and #2
+    beq +colour1
+    lda #$22
+    bra +write4
+.colour1:
+    lda #$11
+.write4:
+    sta DATA0
+    inx
+    bne byte4
+    dey
+    bne page4
+
+    ; the layers' map and tile 0: $00000 to $02FFF, all zero
+    stz ADDRL
+    stz ADDRM
+    lda #$10                ; increment 1
+    sta ADDRH
+    ldy #48
+.page0:
+    ldx #0
+.byte0:
+    stz DATA0
+    inx
+    bne byte0
+    dey
+    bne page0
+
+    cli
+    rts
+.endproc
+
+; The sprites' colours: palette offset 2 to 15 is entries 16k + 1 (light) and 16k + 2 (dark). Each time a screen
+; shows, as CINT puts the palette back.
+.proc set_colours
+    ldy #0                  ; offset in colours
+    ldx #2                  ; palette offset
+.colour:
+    txa
+    asl                     ; 32k + 2 bytes into the palette at $1FA00
+    asl
+    asl
+    asl
+    asl
+    ora #2
+    sta ADDRL
+    txa
+    lsr
+    lsr
+    lsr
+    clc
+    adc #$fa
+    sta ADDRM
+    lda #$11
+    sta ADDRH
+    lda colours, y
+    sta DATA0
+    lda colours+1, y
+    sta DATA0
+    lda colours+2, y
+    sta DATA0
+    lda colours+3, y
+    sta DATA0
+    iny
+    iny
+    iny
+    iny
+    inx
+    cpx #16
+    bne colour
+    rts
+
+.colours:                   ; light then dark, each GB then R
+    .byte $00, $0f, $00, $08    ; 2: red
+    .byte $80, $0f, $40, $08    ; 3: orange
+    .byte $f0, $0f, $80, $08    ; 4: yellow
+    .byte $f0, $08, $80, $04    ; 5: lime
+    .byte $f0, $00, $80, $00    ; 6: green
+    .byte $f8, $00, $84, $00    ; 7: teal
+    .byte $ff, $00, $88, $00    ; 8: cyan
+    .byte $8f, $00, $48, $00    ; 9: sky
+    .byte $0f, $00, $08, $00    ; 10: blue
+    .byte $0f, $08, $08, $04    ; 11: violet
+    .byte $0f, $0f, $08, $08    ; 12: magenta
+    .byte $08, $0f, $04, $08    ; 13: pink
+    .byte $ff, $0f, $88, $08    ; 14: white, also the marks
+    .byte $84, $0c, $42, $06    ; 15: brown
+.endproc
+
+; ---------------------------------------------------------------------------------------------------------------------
+; Output
+
+.proc print
+    pla
+    sta pp
+    pla
+    sta pp+1
+.next:
+    inc pp
+    bne +ok
+    inc pp+1
+.ok:
+    lda (pp)
+    beq done
+    jsr CHROUT
+    bra next
+.done:
+    lda pp+1
+    pha
+    lda pp
+    pha
+    rts
+.endproc
+
+; A (low) and X (high) in decimal.
+.proc print_dec16
+    sta count
+    stx count+1
+    stz digit_started
+    ldx #0
+.next_power:
+    ldy #0
+.subtract:
+    lda count
+    sec
+    sbc powers, x
+    pha
+    lda count+1
+    sbc powers+1, x
+    bcc +done_digit
+    sta count+1
+    pla
+    sta count
+    iny
+    bra subtract
+.done_digit:
+    pla
+    tya
+    bne +show
+    lda digit_started
+    bne +show
+    cpx #8
+    bne +skip
+.show:
+    tya
+    ora #$30
+    jsr CHROUT
+    lda #1
+    sta digit_started
+.skip:
+    inx
+    inx
+    cpx #10
+    bne next_power
+    rts
+.powers:
+    .word 10000, 1000, 100, 10, 1
+.endproc
+
+; VERA's version, read with DCSEL 63. Leaves CTRL as it was.
+.proc print_version
+    lda CTRL
+    pha
+    lda #%01111110
+    sta CTRL
+    lda $9f29
+    cmp #$56                ; V
+    bne unknown
+    lda $9f2a
+    ldx $9f2b
+    ldy $9f2c
+    sta count
+    pla
+    sta CTRL
+    phy
+    phx
+    lda count
+    ldx #0
+    jsr print_dec16
+    lda #$2e
+    jsr CHROUT
+    pla
+    ldx #0
+    jsr print_dec16
+    lda #$2e
+    jsr CHROUT
+    pla
+    ldx #0
+    jmp print_dec16
+.unknown:
+    pla
+    sta CTRL
+    say("OF UNKNOWN VERSION");
+    rts
+.endproc

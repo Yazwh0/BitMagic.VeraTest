@@ -20,7 +20,9 @@ if [ -z "$X16EMULATOR_CS" ]; then
 fi
 
 if [ -z "$YOSYS_CELLS" ]; then
-    YOSYS_CELLS="$(yosys-config --datdir 2>/dev/null)/ice40/cells_sim.v"
+    YOSYS_CELLS="$(yosys-config --datdir 2>/dev/null || true)/ice40/cells_sim.v"
+    # or OSS CAD Suite installed on Windows, from WSL
+    [ -f "$YOSYS_CELLS" ] || YOSYS_CELLS=/mnt/c/oss-cad-suite/share/yosys/ice40/cells_sim.v
 fi
 if [ ! -f "$YOSYS_CELLS" ]; then
     echo "Can't find Yosys's ice40/cells_sim.v: install Yosys (OSS CAD Suite has it) or set YOSYS_CELLS" >&2
