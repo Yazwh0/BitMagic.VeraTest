@@ -1,1 +1,0 @@
-the emulator's layer timing is within a clock or two of VERA's at the end of a line, so with the CPU taking bus clocks some lines carry a word over where VERA's don't
