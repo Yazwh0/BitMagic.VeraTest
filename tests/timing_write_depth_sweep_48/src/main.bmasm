@@ -1,0 +1,123 @@
+import BM="bm.bmasm";
+
+// When a change to a tile layer's colour depth shows, swept across the whole fetch cycle: 4bpp and 8bpp, 8 and 4 pixels a word. Layer 0 is 8x8 tiles,
+// the map and the tiles pseudo-random (tile indexes 0-255, with flips and palette offsets), so each mode draws varied
+// pixels. A loop toggles the colour depth once a pass, each pass a line and one CPU cycle, so the writes land 3.125
+// dots later on each line than on the one before. VERA reads the mode for each fetch and for each pixel it draws, so a
+// word in flight is finished in the new mode from the data fetched in the old one.
+//
+// beam-sync: the RTL starts at the same place in the frame as the emulator, and the frame compared is the one the
+// writes are made in. The first STP is just after line 480 (VSYNC's interrupt), the second around line 500 of the
+// next frame.
+
+BM.X16Header();
+
+    sei
+    stz $9F25
+    lda #$01
+    sta $9F29
+
+    ; the map at $00000, 32x32, then the tiles at $10000-$13FFF: pseudo-random bytes
+    lda #$5A
+    sta $34            ; the generator's state
+    stz $9F20
+    stz $9F21
+    lda #$10
+    sta $9F22
+    ldy #8              ; 2K of map
+.map:
+    ldx #0
+.map_entry:
+    jsr random
+    sta $9F23          ; tile index
+    jsr random
+    and #$FC           ; flips and palette offset, the index's top bits clear
+    sta $9F23
+    inx
+    bne map_entry
+    dey
+    bne map
+    stz $9F20
+    stz $9F21
+    lda #$11
+    sta $9F22
+    ldy #64             ; 16K of tiles
+.tiles:
+    ldx #0
+.tile_byte:
+    jsr random
+    sta $9F23
+    inx
+    bne tile_byte
+    dey
+    bne tiles
+
+    lda #$02
+    sta $9F2D          ; 32x32 map
+    stz $9F2E          ; map at $00000
+    lda #$80           ; tiles at $10000, 8x8
+    sta $9F2F
+    stz $9F30
+    stz $9F31
+    stz $9F32
+    stz $9F33
+    lda #$02
+    sta $9F2C          ; border red
+    lda #$11
+    sta $9F29          ; layer 0 on
+
+    lda #$01
+    sta $9F26
+    jsr vsync
+    jsr vsync
+
+    stp                 ; the start: line 480
+
+    ; 545 passes of exactly 257 CPU cycles, a line and one cycle: each toggles layer 0's colour depth, landing 3.125
+    ; dots later in its line than the one before, so between them they land on every point of the layer's fetch cycle
+    lda #$02
+    sta $30
+    lda #<545
+    sta $31
+    lda #>545
+    sta $32
+.pass:
+    lda $30            ; 3
+    eor #$01           ; 2
+    sta $30            ; 3
+    sta $9F2D          ; 4
+    ldy #44             ; 2
+.delay:
+    dey                 ; 2
+    bne delay           ; 3, 2 the last time: 44 x 5 - 1
+    nop                 ; 2
+    nop                 ; 2
+    lda $31            ; 3
+    bne low             ; 3 taken, 2 not
+    dec $32            ; 5 (only every 256 passes: those lines land 4 cycles later)
+.low:
+    dec $31            ; 5
+    lda $31            ; 3
+    ora $32            ; 3
+    bne pass            ; 3
+
+    stp                 ; the end
+
+.vsync:
+    lda #$01
+    sta $9F27
+.wait_vsync:
+    lda $9F27
+    and #$01
+    beq wait_vsync
+    rts
+
+// an 8-bit Galois LFSR, all 255 values before it repeats: a = the next pseudo-random byte
+.random:
+    lda $34
+    asl
+    bcc no_tap
+    eor #$1D
+.no_tap:
+    sta $34
+    rts

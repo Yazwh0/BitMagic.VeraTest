@@ -1,0 +1,95 @@
+import BM="bm.bmasm";
+
+// ISR's status bits with IEN off. Sprites 0 and 1 are 16x16 8bpp, overlapping, with the same collision mask, and
+// IEN is 0. After two and a half frames ISR is read: VERA sets the VSYNC and SPRCOL status bits and puts the frame's
+// collisions in bits 7-4 whatever IEN says (IEN only decides the IRQ). Then ISR is cleared, sprite 1 is moved away,
+// and after two and a half frames more ISR is read again: the collision bits are replaced each frame, so now 0, and
+// SPRCOL stays clear. Both reads are checked against VERA.
+
+BM.X16Header();
+
+    sei
+    stz $9F25
+    lda #$01
+    sta $9F29           ; VGA, nothing on while VRAM is set up
+    stz $9F26           ; IEN: nothing
+
+    ; $10000: a 16x16 8bpp image, all colour 1
+    stz $9F20
+    stz $9F21
+    lda #$11
+    sta $9F22
+    lda #$01
+    ldx #0
+.img:
+    sta $9F23
+    dex
+    bne img
+
+    ; sprite attributes: 0 and 1 overlapping at 100,100 and 108,104, the rest off
+    stz $9F20
+    lda #$FC
+    sta $9F21
+    ldx #0
+.attr:
+    lda sprites, x
+    sta $9F23
+    inx
+    cpx #16
+    bne attr
+    ldy #4              ; the other 126 sprites, 1008 bytes: 4 x 252
+.off_page:
+    ldx #252
+.off:
+    stz $9F23
+    dex
+    bne off
+    dey
+    bne off_page
+
+    lda #$41            ; sprites on, VGA
+    sta $9F29
+
+    lda #$07
+    sta $9F27           ; clear ISR
+.wait_vsync:
+    lda $9F27
+    and #$01
+    beq wait_vsync
+
+    stp                 ; the start
+
+    jsr wait            ; two and a half frames
+    lda $9F27           ; collisions, SPRCOL and VSYNC
+    lda #$07
+    sta $9F27           ; clear them
+
+    ; sprite 1 away from sprite 0: x 200
+    lda #$0A            ; sprite 1, byte 2
+    sta $9F20
+    lda #$FC
+    sta $9F21
+    lda #$01            ; no increment
+    sta $9F22
+    lda #200
+    sta $9F23
+
+    jsr wait
+    lda $9F27           ; no collisions: bits 7-4 and SPRCOL clear, VSYNC set
+
+    stp                 ; the end
+
+// two and a half frames (about 330,000 cycles)
+.wait:
+    ldy #0
+    ldx #0
+.wait_loop:
+    dex
+    bne wait_loop
+    dey
+    bne wait_loop
+    rts
+
+.sprites:
+    .byte $00, $88, 100, 0, 100, 0, $1C, $50     ; 8bpp at $10000, z 3, collision mask 1, 16x16
+    .byte $00, $88, 108, 0, 104, 0, $1C, $50

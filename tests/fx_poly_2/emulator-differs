@@ -1,1 +1,1 @@
-polygon mode with cache fill and one-byte cycling: a DATA1 write then read gives a different byte
+polygon mode with cache fill and one-byte cycling: after a DATA1 write VERA reads back the old byte ($BB) and $2D is in VRAM, where the emulator writes and reads $8B. VERA's cache was $DBFD7344, byte index 0, ADDR1 $1E7A4 at the write

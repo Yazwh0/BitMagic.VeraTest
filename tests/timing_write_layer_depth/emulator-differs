@@ -1,1 +1,1 @@
-a tile word in flight when the colour depth changes is drawn differently: VERA draws it in the new mode from data fetched in the old one
+a change of colour depth part way along a line: VERA finishes the word being drawn in the new mode, and its tile and word counts part from the pixels (BitMagic #260)

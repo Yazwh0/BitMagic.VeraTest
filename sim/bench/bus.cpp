@@ -538,6 +538,7 @@ static void run(const std::string& script)
         else if (cmd == "watch")
         {
             // watch <file> <line> <x> <clocks> <signal>...
+            advanceTo(cycleStart);  // the clock only runs on to the next access otherwise, so catch up to now
             std::istringstream rest(line.substr(line.find("watch") + 5));
             std::string file, name;
             int clocks;

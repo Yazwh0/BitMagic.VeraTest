@@ -1,1 +1,0 @@
-the emulator fetches a layer's tiles slightly ahead of VERA, so a coarse scroll change splits the line 4 pixels earlier (312 against 316)

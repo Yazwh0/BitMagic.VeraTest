@@ -25,3 +25,4 @@ baselines/
 tests/*/audio.txt
 tests/*/reads.txt
 tests/*/video.txt
+sim/bench/.build.lock

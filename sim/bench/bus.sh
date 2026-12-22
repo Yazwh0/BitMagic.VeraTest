@@ -30,7 +30,10 @@ if [ ! -f "$YOSYS_CELLS" ]; then
 fi
 
 # rebuild when anything in VERA, the models or the bench is newer than the last build, or when VERA is another
-# commit (switching commits back and forth can leave files older than the build)
+# commit (switching commits back and forth can leave files older than the build). Runs side by side take turns, so
+# only one builds and the others wait for it rather than using a half built bench
+exec 9> .build.lock
+flock 9
 vera_rev="$(git -C ../../vera rev-parse HEAD 2>/dev/null) $(git -C ../../vera status --porcelain 2>/dev/null | md5sum | cut -c1-8)"
 if [ ! -x obj_bus/Vtb_bus ] || [ "$(cat obj_bus/.vera_rev 2>/dev/null)" != "$vera_rev" ] || \
    [ -n "$(find $VERA $MODELS tb_bus.v bus.cpp -newer obj_bus/Vtb_bus \( -name '*.v' -o -name '*.cpp' \) 2>/dev/null)" ]; then
@@ -46,9 +49,12 @@ if [ ! -x obj_bus/Vtb_bus ] || [ "$(cat obj_bus/.vera_rev 2>/dev/null)" != "$ver
     make -s -C obj_bus -f Vtb_bus.mk -j"$(nproc)" OPT_FAST="-O2" > /dev/null
     echo "$vera_rev" > obj_bus/.vera_rev
 fi
+flock -u 9
 
 SNAP=$1
 shift
-STATE=obj_bus/state
-python3 snapshot.py "$SNAP" "$X16EMULATOR_CS" $STATE
-obj_bus/Vtb_bus $STATE/restore.txt "$@"
+# the snapshot's state, in a folder of this run's own, so runs side by side don't load each other's
+STATE=$(mktemp -d "${TMPDIR:-/tmp}/veratest-state.XXXXXX")
+trap 'rm -rf "$STATE"' EXIT
+python3 snapshot.py "$SNAP" "$X16EMULATOR_CS" "$STATE"
+obj_bus/Vtb_bus "$STATE/restore.txt" "$@"
