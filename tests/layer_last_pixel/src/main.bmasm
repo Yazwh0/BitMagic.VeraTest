@@ -1,0 +1,149 @@
+import BM="bm.bmasm";
+
+// The pixel a layer draws on the clock after the line buffers swap: 8bpp tiles over a 2bpp bitmap, no scroll.
+//
+// Layer 1 is in bands of colour. Its last pixel is drawn just after the swap, so it goes in the next line's buffer and
+// shows a line lower than the band it belongs to. BitMagic issue 254.
+
+void say(string text)
+{
+    jsr print
+    BM.Petscii(text);
+}
+
+BM.X16Header();
+    jmp main
+
+.const CHROUT $ffd2
+.const GETIN $ffe4
+.const CINT $ff81
+
+.const ADDRL $9f20
+.const ADDRM $9f21
+.const ADDRH $9f22
+.const DATA0 $9f23
+.const DATA1 $9f24
+.const CTRL $9f25
+.const ISR $9f27
+.const DCVIDEO $9f29
+.const DCHSCALE $9f2a
+.const DCVSCALE $9f2b
+
+.segment ZP $22 $5d
+    .padvar ushort pp       ; print's text
+    .padvar byte temp
+.endsegment
+
+.proc main
+    jsr CINT
+    say("LOOK AT THE RIGHT-HAND EDGE, CLOSE UP: THE\r");
+    say("LAST PIXEL OF EACH LINE.\r \r");
+    say("LAST PIXELS A LINE LOWER THAN THE BANDS: RIGHT\r");
+    say("LAST PIXELS LEVEL WITH THE BANDS:        WRONG");
+
+    sei                     ; the KERNAL's interrupt handler is out of the way from here
+    stz CTRL
+    lda #$01                ; VGA, everything off while it's set up
+    sta DCVIDEO
+    lda #$80                ; 1x
+    sta DCHSCALE
+    sta DCVSCALE
+    jsr make_bands
+    lda #$05                ; layer 0: 2bpp bitmap, 640 wide, at $08000: all transparent
+    sta $9f2d
+    lda #$41
+    sta $9f2f
+    stz $9f31
+    lda #$13                ; layer 1: 8bpp 8x8 tiles, map 64x32 at $00000
+    sta $9f34
+    stz $9f35
+    lda #$14                ; tiles at $02800
+    sta $9f36
+    stz $9f37
+    stz $9f38
+    stz $9f39
+    stz $9f3a
+    jsr next_frame
+    stp
+    lda #$31
+    sta DCVIDEO             ; both layers on
+    jsr next_frame
+    jsr next_frame
+    jsr next_frame
+    jsr next_frame
+    stp
+.forever:
+    bra forever
+.endproc
+
+; Layer 1's map, all tile 0, and the bitmap: zero. Tile 0: 4 lines of red then 4 of yellow.
+.proc make_bands
+    stz ADDRL
+    stz ADDRM
+    lda #$10
+    sta ADDRH
+    ldx #0
+    ldy #0                  ; $00000 to $0FFFF, then to $1BFFF: past the end of the bitmap
+.zero1:
+    stz DATA0
+    inx
+    bne zero1
+    dey
+    bne zero1
+    ldy #$c0
+.zero2:
+    stz DATA0
+    inx
+    bne zero2
+    dey
+    bne zero2
+
+    stz ADDRL
+    lda #$28
+    sta ADDRM
+    lda #$10
+    sta ADDRH
+    ldx #32
+    lda #2                  ; red
+.red:
+    sta DATA0
+    dex
+    bne red
+    ldx #32
+    lda #7                  ; yellow
+.yellow:
+    sta DATA0
+    dex
+    bne yellow
+    rts
+.endproc
+
+; Waits for VSYNC. Interrupts are off, so WAI just carries on when it comes.
+.proc next_frame
+    lda #$01
+    sta ISR
+    wai
+    rts
+.endproc
+
+.proc print
+    pla
+    sta pp
+    pla
+    sta pp+1
+.next:
+    inc pp
+    bne +ok
+    inc pp+1
+.ok:
+    lda (pp)
+    beq done
+    jsr CHROUT
+    bra next
+.done:
+    lda pp+1
+    pha
+    lda pp
+    pha
+    rts
+.endproc
