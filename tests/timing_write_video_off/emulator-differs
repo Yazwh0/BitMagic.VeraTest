@@ -1,1 +1,0 @@
-VERA blanks the output 2 dots earlier than the emulator when DC_VIDEO's output mode is turned off, and shows it 2 dots earlier when it's turned back on
