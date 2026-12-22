@@ -1,0 +1,5 @@
+{
+  "source": "issue252.bmasm",
+  "outputFolder": "app",
+  "compileOptions": { "binFolder": "bin", "rebuild": true }
+}

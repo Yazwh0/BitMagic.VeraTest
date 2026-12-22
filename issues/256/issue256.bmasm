@@ -1,0 +1,201 @@
+import BM="bm.bmasm";
+
+// BitMagic issue 256: where VERA runs out of time for sprites, with both layers on.
+//
+// Two rows of 10 8bpp 64x64 sprites side by side, in white and blue stripes of 4 pixels. Both layers are on (8bpp
+// tiles, all transparent), so there's only time to draw part of each row. BitMagic cuts them off a pixel or two from
+// where VERA's Verilog does.
+
+void say(string text)
+{
+    jsr print
+    BM.Petscii(text);
+}
+
+BM.X16Header();
+    jmp main
+
+.const CHROUT $ffd2
+.const GETIN $ffe4
+.const CINT $ff81
+
+.const ADDRL $9f20
+.const ADDRM $9f21
+.const ADDRH $9f22
+.const DATA0 $9f23
+.const DATA1 $9f24
+.const CTRL $9f25
+.const ISR $9f27
+.const DCVIDEO $9f29
+.const DCHSCALE $9f2a
+.const DCVSCALE $9f2b
+
+.segment ZP $22 $5d
+    .padvar ushort pp       ; print's text
+    .padvar byte temp
+.endsegment
+
+.proc main
+    jsr CINT
+    say("BITMAGIC ISSUE 256\r \r");
+    say("TWO ROWS OF 10 SPRITES, WITH BOTH LAYERS ON.\r");
+    say("VERA ONLY HAS TIME TO DRAW SOME OF THEM.\r \r");
+    say("COMPARE WHERE EACH ROW IS CUT OFF WITH THE\r");
+    say("PICTURES ON THE ISSUE, CLOSE UP.");
+    say("\r \rPRESS A KEY TO START. RESET TO LEAVE.\r");
+.wait:
+    jsr GETIN
+    beq wait
+
+    sei                     ; the KERNAL's interrupt handler is out of the way from here
+    stz CTRL
+    lda #$01                ; VGA, everything off while it's set up
+    sta DCVIDEO
+    lda #$80                ; 1x
+    sta DCHSCALE
+    sta DCVSCALE
+    jsr make_sprites
+    lda #$13                ; both layers: 8bpp 8x8 tiles, map 64x32 at $00000, tiles at $02000, all transparent
+    sta $9f2d
+    sta $9f34
+    stz $9f2e
+    stz $9f35
+    lda #$10
+    sta $9f2f
+    sta $9f36
+    ldx #3
+.no_scroll:
+    stz $9f30, x
+    stz $9f37, x
+    dex
+    bpl no_scroll
+    jsr next_frame
+    lda #$71
+    sta DCVIDEO             ; both layers and the sprites on
+    jsr next_frame
+    jsr next_frame
+    jsr next_frame
+    jsr next_frame
+.forever:
+    bra forever
+.endproc
+
+.proc make_sprites
+    stz ADDRL               ; the layers' map and tile: $00000 to $02FFF, zero
+    stz ADDRM
+    lda #$10
+    sta ADDRH
+    ldx #0
+    ldy #$30
+.zero:
+    stz DATA0
+    inx
+    bne zero
+    dey
+    bne zero
+
+    stz ADDRL               ; the sprites' image at $10000: 4096 bytes, 4 pixels white then 4 blue
+    stz ADDRM
+    lda #$11
+    sta ADDRH
+    ldy #16
+.image:
+    txa
+    and #4
+    beq +white
+    lda #5                  ; 1 + 5 = 6, blue
+.white:
+    inc
+    sta DATA0
+    inx
+    bne image
+    dey
+    bne image
+
+    stz ADDRL               ; the attributes at $1FC00
+    lda #$fc
+    sta ADDRM
+    ldx #160                ; 20 sprites that aren't on: the difference depends on how many come first
+.before:
+    stz DATA0
+    dex
+    bne before
+    ldy #0                  ; sprite
+.sprite:
+    stz DATA0               ; image at $10000 / 32, 8bpp
+    lda #$88
+    sta DATA0
+    tya                     ; x = 64 for every two sprites, so each row is side by side
+    lsr
+    pha
+    asl
+    asl
+    asl
+    asl
+    asl
+    asl
+    sta DATA0
+    pla
+    lsr
+    lsr
+    sta DATA0
+    tya                     ; y: even ones at 100, odd ones at 300
+    lsr
+    bcs +lower
+    lda #100
+    sta DATA0
+    stz DATA0
+    bra +placed
+.lower:
+    lda #<300
+    sta DATA0
+    lda #>300
+    sta DATA0
+.placed:
+    lda #$0c                ; in front of the layers
+    sta DATA0
+    lda #$f0                ; 64x64
+    sta DATA0
+    iny
+    cpy #20
+    bne sprite
+
+    ldy #4                  ; the rest off
+.off:
+    stz DATA0
+    inx
+    bne off
+    dey
+    bne off
+    rts
+.endproc
+
+; Waits for VSYNC. Interrupts are off, so WAI just carries on when it comes.
+.proc next_frame
+    lda #$01
+    sta ISR
+    wai
+    rts
+.endproc
+
+.proc print
+    pla
+    sta pp
+    pla
+    sta pp+1
+.next:
+    inc pp
+    bne +ok
+    inc pp+1
+.ok:
+    lda (pp)
+    beq done
+    jsr CHROUT
+    bra next
+.done:
+    lda pp+1
+    pha
+    lda pp
+    pha
+    rts
+.endproc

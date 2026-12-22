@@ -1,0 +1,225 @@
+import BM="bm.bmasm";
+
+// BitMagic issue 257: reading DATA1 back after a VERA FX 2-bit poke.
+//
+// In VERA FX's 2-bit polygon mode, setting ADDRx_L then writing DATA1 changes 2 bits of the byte there. Here $BB
+// becomes $8B. VERA (from its Verilog) doesn't fetch the byte again after the write, so reading DATA1 next gives the
+// old one, $BB. BitMagic gives the new one. The left half of the screen is filled with the byte that's in VRAM, the
+// right with the byte read back, both by VERA itself through the FX cache: $BB is red, $8B is green.
+
+void say(string text)
+{
+    jsr print
+    BM.Petscii(text);
+}
+
+BM.X16Header();
+    jmp main
+
+.const CHROUT $ffd2
+.const GETIN $ffe4
+.const CINT $ff81
+
+.const ADDRL $9f20
+.const ADDRM $9f21
+.const ADDRH $9f22
+.const DATA0 $9f23
+.const DATA1 $9f24
+.const CTRL $9f25
+.const ISR $9f27
+.const DCVIDEO $9f29
+.const DCHSCALE $9f2a
+.const DCVSCALE $9f2b
+
+.segment ZP $22 $5d
+    .padvar ushort pp       ; print's text
+    .padvar byte temp
+.endsegment
+
+.proc main
+    jsr CINT
+    say("BITMAGIC ISSUE 257\r \r");
+    say("CHANGES A BYTE IN VRAM WITH A VERA FX 2-BIT\r");
+    say("POKE, AND READS IT STRAIGHT BACK.\r \r");
+    say("LEFT HALF:  THE BYTE IN VRAM\r");
+    say("RIGHT HALF: THE BYTE READ BACK\r");
+    say("GREEN IS THE NEW BYTE, RED THE OLD ONE.\r \r");
+    say("GREEN AND RED:    RIGHT\r");
+    say("GREEN AND GREEN:  WRONG");
+    say("\r \rPRESS A KEY TO START. RESET TO LEAVE.\r");
+.wait:
+    jsr GETIN
+    beq wait
+
+    sei                     ; the KERNAL's interrupt handler is out of the way from here
+    stz CTRL
+    lda #$01                ; VGA, everything off while it's set up
+    sta DCVIDEO
+    lda #$80                ; 1x
+    sta DCHSCALE
+    sta DCVSCALE
+    lda #$40                ; 2x
+    sta DCHSCALE
+    sta DCVSCALE
+    lda #$07                ; layer 0: 8bpp bitmap, 320 wide, at $00000
+    sta $9f2d
+    stz $9f2f
+    stz $9f31
+    jsr next_frame
+    jsr test
+    lda #$11
+    sta DCVIDEO             ; layer 0 on
+    jsr next_frame
+    jsr next_frame
+    jsr next_frame
+    jsr next_frame
+.forever:
+    bra forever
+.endproc
+
+.const BYTE_M $50           ; the byte poked: $15000, not on the screen
+.const FXCTRL $9f29         ; DCSEL 2
+.const FXTILE $9f2a
+.const FXMULT $9f2c
+
+.proc test
+    ; colours $8B green and $BB red
+    lda #$16
+    sta ADDRL
+    lda #$fb
+    sta ADDRM
+    lda #$11
+    sta ADDRH
+    lda #$c0
+    sta DATA0
+    stz DATA0
+    lda #$76
+    sta ADDRL
+    stz DATA0
+    lda #$0e
+    sta DATA0
+
+    ; the byte: $BB
+    stz ADDRL
+    lda #BYTE_M
+    sta ADDRM
+    lda #$01
+    sta ADDRH
+    lda #$bb
+    sta DATA0
+
+    ; the FX cache: $44 in all 4 bytes (DCSEL 6)
+    lda #%00001100
+    sta CTRL
+    lda #$44
+    sta $9f29
+    sta $9f2a
+    sta $9f2b
+    sta $9f2c
+
+    ; ADDR1 at the byte, then 2-bit polygon mode with cache fill (DCSEL 2)
+    lda #%00000101
+    sta CTRL
+    lda #$01
+    sta ADDRH
+    lda #BYTE_M
+    sta ADDRM
+    stz ADDRL
+    stz FXMULT              ; cache index 0
+    lda #$01                ; 2-bit polygons
+    sta FXTILE
+    lda #$26                ; polygon mode, 4-bit, cache fill
+    sta FXCTRL
+    stz ADDRL               ; the next DATA1 write is a poke
+    lda #$22                ; out of 4-bit mode, so the cache takes a whole byte
+    sta FXCTRL
+    lda #$40                ; of bits 4 and 5, from the cache: $BB becomes $8B
+    sta DATA1
+    lda DATA1               ; and read it back: into the cache
+    stz FXTILE
+
+    ; fill the right half with the byte read back
+    ldx #160
+    jsr fill
+
+    ; and the left with the byte in VRAM
+    lda #%00000100
+    sta CTRL
+    lda #$20                ; cache fill
+    sta FXCTRL
+    stz FXMULT
+    stz ADDRL
+    lda #BYTE_M
+    sta ADDRM
+    lda #$01
+    sta ADDRH
+    lda DATA0
+    ldx #0
+    jsr fill
+    stz FXCTRL
+    stz CTRL
+    rts
+.endproc
+
+; Fills 160 pixels from x X on every line with the cache's byte 0, 4 pixels a write.
+.proc fill
+    lda #%00000100
+    sta CTRL
+    stz FXMULT              ; cache index 0
+    lda #$50                ; cache writes, all of the byte at the cache index
+    sta FXCTRL
+    stx ADDRL
+    stz ADDRM
+    lda #$30                ; increment 4
+    sta ADDRH
+    ldy #240
+.line:
+    ldx #40
+.pixels:
+    stz DATA0
+    dex
+    bne pixels
+    clc                     ; on to the next line: 160 more
+    lda ADDRL
+    adc #160
+    sta ADDRL
+    lda ADDRM
+    adc #0
+    sta ADDRM
+    lda ADDRH
+    adc #0
+    sta ADDRH
+    dey
+    bne line
+    rts
+.endproc
+
+; Waits for VSYNC. Interrupts are off, so WAI just carries on when it comes.
+.proc next_frame
+    lda #$01
+    sta ISR
+    wai
+    rts
+.endproc
+
+.proc print
+    pla
+    sta pp
+    pla
+    sta pp+1
+.next:
+    inc pp
+    bne +ok
+    inc pp+1
+.ok:
+    lda (pp)
+    beq done
+    jsr CHROUT
+    bra next
+.done:
+    lda pp+1
+    pha
+    lda pp
+    pha
+    rts
+.endproc

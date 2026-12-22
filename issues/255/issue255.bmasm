@@ -1,0 +1,188 @@
+import BM="bm.bmasm";
+
+// BitMagic issue 255: the CPU writing VRAM while layer 1 is short of time.
+//
+// White stripes on layer 1 over green ones on layer 0. A line layer 1 couldn't finish moves the next one 4 pixels
+// right, which hides the green, so each line is white and black (moved) or white and green (not moved). The CPU writes
+// VRAM every 9 cycles, from about line 20 to the bottom of the screen, and each write takes a clock from the layers.
+// Which lines move makes a pattern, and BitMagic's isn't the one VERA's Verilog makes.
+
+void say(string text)
+{
+    jsr print
+    BM.Petscii(text);
+}
+
+BM.X16Header();
+    jmp main
+
+.const CHROUT $ffd2
+.const GETIN $ffe4
+.const CINT $ff81
+
+.const ADDRL $9f20
+.const ADDRM $9f21
+.const ADDRH $9f22
+.const DATA0 $9f23
+.const DATA1 $9f24
+.const CTRL $9f25
+.const ISR $9f27
+.const DCVIDEO $9f29
+.const DCHSCALE $9f2a
+.const DCVSCALE $9f2b
+
+.segment ZP $22 $5d
+    .padvar ushort pp       ; print's text
+    .padvar byte temp
+.endsegment
+
+.proc main
+    jsr CINT
+    say("BITMAGIC ISSUE 255\r \r");
+    say("THE CPU WRITES VRAM WHILE LAYER 1 IS SHORT\r");
+    say("OF TIME. EACH LINE IS WHITE AND BLACK, OR\r");
+    say("WHITE AND GREEN.\r \r");
+    say("COMPARE THE PATTERN WITH THE PICTURES ON\r");
+    say("THE ISSUE.");
+    say("\r \rPRESS A KEY TO START. RESET TO LEAVE.\r");
+.wait:
+    jsr GETIN
+    beq wait
+
+    sei                     ; the KERNAL's interrupt handler is out of the way from here
+    stz CTRL
+    lda #$01                ; VGA, everything off while it's set up
+    sta DCVIDEO
+    lda #$80                ; 1x
+    sta DCHSCALE
+    sta DCVSCALE
+    jsr make_stripes
+    lda #$10                ; layer 0: 1bpp 8x8 tiles, map 64x32 at $02000
+    sta $9f2d
+    sta $9f2e
+    lda #$80                ; tiles at $10000
+    sta $9f2f
+    lda #$13                ; layer 1: 8bpp 8x8 tiles, map 64x32 at $00000
+    sta $9f34
+    stz $9f35
+    lda #$84                ; tiles at $10800
+    sta $9f36
+    lda #SCROLL             ; both scrolled the same
+    sta $9f30
+    sta $9f37
+    stz $9f31
+    stz $9f32
+    stz $9f33
+    stz $9f38
+    stz $9f39
+    stz $9f3a
+    lda #$ff                ; ADDR0: $0FFFF, not used by anything, no increment
+    sta ADDRL
+    sta ADDRM
+    stz ADDRH
+    lda #$31                ; both layers on
+    sta DCVIDEO
+.frame:
+    jsr next_frame
+    ldy #13                 ; to about line 20
+    ldx #0
+.to_line_20:
+    dex
+    bne to_line_20
+    dey
+    bne to_line_20
+    ldy #50                 ; 12,800 writes, 9 cycles apart: about 450 lines
+.write:
+    sta DATA0
+    dex
+    bne write
+    dey
+    bne write
+    bra frame
+.endproc
+
+.const SCROLL 6
+
+; Layer 1: every tile is 4 pixels of white then 4 transparent. Layer 0: every tile is 4 pixels of nothing then 4 of
+; green, so green shows through layer 1 when the two line up, and is hidden when layer 1 has moved 4 pixels.
+.proc make_stripes
+    stz ADDRL               ; both maps: $00000 to $02FFF
+    stz ADDRM
+    lda #$10
+    sta ADDRH
+    ldy #$20                ; layer 1's: tile 0
+    ldx #0
+.map1:
+    stz DATA0
+    inx
+    bne map1
+    dey
+    bne map1
+    ldy #$10                ; layer 0's: tile 0, green on nothing
+.map0:
+    stz DATA0
+    lda #$05
+    sta DATA0
+    inx
+    inx
+    bne map0
+    dey
+    bne map0
+
+    stz ADDRL               ; layer 0's tile at $10000: 1bpp, pixels 4 to 7
+    lda #$11
+    sta ADDRH
+    stz ADDRM
+    ldx #8
+    lda #$0f
+.tile0:
+    sta DATA0
+    dex
+    bne tile0
+
+    stz ADDRL               ; layer 1's tile at $10800: 8bpp, pixels 0 to 3 white
+    lda #$08
+    sta ADDRM
+    ldx #0
+.tile1:
+    txa
+    lsr
+    lsr
+    and #1
+    eor #1
+    sta DATA0
+    inx
+    cpx #64
+    bne tile1
+    rts
+.endproc
+
+; Waits for VSYNC. Interrupts are off, so WAI just carries on when it comes.
+.proc next_frame
+    lda #$01
+    sta ISR
+    wai
+    rts
+.endproc
+
+.proc print
+    pla
+    sta pp
+    pla
+    sta pp+1
+.next:
+    inc pp
+    bne +ok
+    inc pp+1
+.ok:
+    lda (pp)
+    beq done
+    jsr CHROUT
+    bra next
+.done:
+    lda pp+1
+    pha
+    lda pp
+    pha
+    rts
+.endproc

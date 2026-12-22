@@ -1,0 +1,171 @@
+import BM="bm.bmasm";
+
+// BitMagic issue 258: 1bpp tiles on layer 0 under 8bpp tiles on layer 1, no scroll.
+//
+// White stripes on layer 1 over green ones on layer 0. On VERA (from its Verilog) each line leaves a word for the next
+// one, which moves layer 1 4 pixels right and hides the green: the screen is white and black. BitMagic doesn't move
+// it, so the screen is white and green.
+
+void say(string text)
+{
+    jsr print
+    BM.Petscii(text);
+}
+
+BM.X16Header();
+    jmp main
+
+.const CHROUT $ffd2
+.const GETIN $ffe4
+.const CINT $ff81
+
+.const ADDRL $9f20
+.const ADDRM $9f21
+.const ADDRH $9f22
+.const DATA0 $9f23
+.const DATA1 $9f24
+.const CTRL $9f25
+.const ISR $9f27
+.const DCVIDEO $9f29
+.const DCHSCALE $9f2a
+.const DCVSCALE $9f2b
+
+.segment ZP $22 $5d
+    .padvar ushort pp       ; print's text
+    .padvar byte temp
+.endsegment
+
+.proc main
+    jsr CINT
+    say("BITMAGIC ISSUE 258\r \r");
+    say("1BPP TILES UNDER 8BPP TILES, NO SCROLL.\r \r");
+    say("WHITE AND BLACK STRIPES:  RIGHT\r");
+    say("WHITE AND GREEN STRIPES:  WRONG");
+    say("\r \rPRESS A KEY TO START. RESET TO LEAVE.\r");
+.wait:
+    jsr GETIN
+    beq wait
+
+    sei                     ; the KERNAL's interrupt handler is out of the way from here
+    stz CTRL
+    lda #$01                ; VGA, everything off while it's set up
+    sta DCVIDEO
+    lda #$80                ; 1x
+    sta DCHSCALE
+    sta DCVSCALE
+    jsr make_stripes
+    lda #$10                ; layer 0: 1bpp 8x8 tiles, map 64x32 at $02000
+    sta $9f2d
+    sta $9f2e
+    lda #$80                ; tiles at $10000
+    sta $9f2f
+    lda #$13                ; layer 1: 8bpp 8x8 tiles, map 64x32 at $00000
+    sta $9f34
+    stz $9f35
+    lda #$84                ; tiles at $10800
+    sta $9f36
+    lda #SCROLL             ; both scrolled the same
+    sta $9f30
+    sta $9f37
+    stz $9f31
+    stz $9f32
+    stz $9f33
+    stz $9f38
+    stz $9f39
+    stz $9f3a
+    jsr next_frame
+    lda #$31
+    sta DCVIDEO             ; both layers on
+    jsr next_frame
+    jsr next_frame
+    jsr next_frame
+    jsr next_frame
+.forever:
+    bra forever
+.endproc
+
+.const SCROLL 0
+
+; Layer 1: every tile is 4 pixels of white then 4 transparent. Layer 0: every tile is 4 pixels of nothing then 4 of
+; green, so green shows through layer 1 when the two line up, and is hidden when layer 1 has moved 4 pixels.
+.proc make_stripes
+    stz ADDRL               ; both maps: $00000 to $02FFF
+    stz ADDRM
+    lda #$10
+    sta ADDRH
+    ldy #$20                ; layer 1's: tile 0
+    ldx #0
+.map1:
+    stz DATA0
+    inx
+    bne map1
+    dey
+    bne map1
+    ldy #$10                ; layer 0's: tile 0, green on nothing
+.map0:
+    stz DATA0
+    lda #$05
+    sta DATA0
+    inx
+    inx
+    bne map0
+    dey
+    bne map0
+
+    stz ADDRL               ; layer 0's tile at $10000: 1bpp, pixels 4 to 7
+    lda #$11
+    sta ADDRH
+    stz ADDRM
+    ldx #8
+    lda #$0f
+.tile0:
+    sta DATA0
+    dex
+    bne tile0
+
+    stz ADDRL               ; layer 1's tile at $10800: 8bpp, pixels 0 to 3 white
+    lda #$08
+    sta ADDRM
+    ldx #0
+.tile1:
+    txa
+    lsr
+    lsr
+    and #1
+    eor #1
+    sta DATA0
+    inx
+    cpx #64
+    bne tile1
+    rts
+.endproc
+
+; Waits for VSYNC. Interrupts are off, so WAI just carries on when it comes.
+.proc next_frame
+    lda #$01
+    sta ISR
+    wai
+    rts
+.endproc
+
+.proc print
+    pla
+    sta pp
+    pla
+    sta pp+1
+.next:
+    inc pp
+    bne +ok
+    inc pp+1
+.ok:
+    lda (pp)
+    beq done
+    jsr CHROUT
+    bra next
+.done:
+    lda pp+1
+    pha
+    lda pp
+    pha
+    rts
+.endproc
