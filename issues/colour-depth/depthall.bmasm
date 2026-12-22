@@ -1,0 +1,260 @@
+import BM="bm.bmasm";
+
+// A layer's colour depth changed on every line of the screen, a little further along each one: 4bpp, 8bpp, 4bpp... The
+// picture is the same in both, so only the changeovers show.
+//
+// On VERA (from its Verilog) each line is shifted from where the depth changes to its end. BitMagic draws them as if
+// nothing happened.
+
+void say(string text)
+{
+    jsr print
+    BM.Petscii(text);
+}
+
+BM.X16Header();
+    jmp main
+
+.const CHROUT $ffd2
+.const GETIN $ffe4
+.const CINT $ff81
+
+.const ADDRL $9f20
+.const ADDRM $9f21
+.const ADDRH $9f22
+.const DATA0 $9f23
+.const DATA1 $9f24
+.const CTRL $9f25
+.const IEN $9f26
+.const ISR $9f27
+.const IRQLINE $9f28
+.const DCVIDEO $9f29
+.const DCHSCALE $9f2a
+.const DCVSCALE $9f2b
+.const L0CONFIG $9f2d
+
+.const DEPTH_4BPP $12       ; map 64x32
+.const DEPTH_8BPP $13
+
+.segment ZP $22 $5d
+    .padvar ushort pp       ; print's text
+    .padvar byte temp
+.endsegment
+
+.proc main
+    jsr CINT
+    say("COLOUR DEPTH CHANGED ON EVERY LINE\r \r");
+    say("THE LAYER GOES BETWEEN 4BPP AND 8BPP ON EVERY\r");
+    say("LINE. THE PICTURE IS THE SAME IN BOTH, SO\r");
+    say("ANYTHING ODD IS THE CHANGE ITSELF.\r");
+    say("\r \rPRESS A KEY TO START. RESET TO LEAVE.\r");
+.wait:
+    jsr GETIN
+    beq wait
+
+    sei                     ; the KERNAL's interrupt handler is out of the way from here
+    stz CTRL
+    lda #$01                ; VGA, everything off while it's set up
+    sta DCVIDEO
+    lda #$80                ; 1x
+    sta DCHSCALE
+    sta DCVSCALE
+    jsr make_picture
+    lda #DEPTH_4BPP
+    sta L0CONFIG
+    stz $9f2e               ; map at $00000
+    lda #$80                ; tiles at $10000, 8x8
+    sta $9f2f
+    stz $9f30
+    stz $9f31
+    stz $9f32
+    stz $9f33
+    lda #$11                ; layer 0 on
+    sta DCVIDEO
+
+.frame:
+    jsr next_frame
+    lda #DEPTH_4BPP
+    sta L0CONFIG
+    ldy #13                 ; to about line 20
+    ldx #0
+.to_line_20:
+    dex
+    bne to_line_20
+    dey
+    bne to_line_20
+
+    ldx #220                ; 440 lines, two at a time. Each write is 257 cycles after the last: a line and 3 dots
+.line:
+    lda #DEPTH_8BPP
+    sta L0CONFIG
+    ldy #50
+.delay1:
+    dey
+    bne delay1
+    lda #DEPTH_4BPP
+    sta L0CONFIG
+    ldy #49
+.delay2:
+    dey
+    bne delay2
+    dex
+    bne line
+    bra frame
+.endproc
+
+; The picture: 8 pixel wide stripes, a colour for each column, each light then dark. Every map entry is tile 4, and the
+; column's colour is its palette offset. Tile 4 is at $10080 in 4bpp and $10100 in 8bpp, and both hold the same picture,
+; so a change of depth shouldn't change anything on the screen.
+.proc make_picture
+    stz ADDRL
+    stz ADDRM
+    lda #$10
+    sta ADDRH
+    ldy #8                  ; 64 x 32 entries, 256 at a time
+    ldx #0
+.map:
+    lda #4
+    sta DATA0
+    txa                     ; palette offsets 3 to 10
+    and #7
+    clc
+    adc #3
+    asl
+    asl
+    asl
+    asl
+    sta DATA0
+    inx
+    bne map
+    dey
+    bne map
+
+    lda #$80                ; 4bpp: 8 lines of 1111 2222
+    sta ADDRL
+    stz ADDRM
+    lda #$11
+    sta ADDRH
+    ldx #8
+.tile4:
+    lda #$11
+    sta DATA0
+    sta DATA0
+    lda #$22
+    sta DATA0
+    sta DATA0
+    dex
+    bne tile4
+
+    stz ADDRL               ; 8bpp: the same
+    lda #$01
+    sta ADDRM
+    ldx #8
+.tile8:
+    lda #1
+    sta DATA0
+    sta DATA0
+    sta DATA0
+    sta DATA0
+    lda #2
+    sta DATA0
+    sta DATA0
+    sta DATA0
+    sta DATA0
+    dex
+    bne tile8
+
+    ldx #0                  ; the colours: 1 and 2 of palette offsets 3 to 10
+.colours:
+    txa
+    clc
+    adc #3
+    asl
+    asl
+    asl
+    asl
+    asl
+    ora #2
+    sta ADDRL
+    txa
+    clc
+    adc #3
+    lsr
+    lsr
+    lsr
+    clc
+    adc #$fa
+    sta ADDRM
+    lda #$11
+    sta ADDRH
+    phx
+    txa
+    asl
+    asl
+    tax
+    ldy #4
+.colour:
+    lda table, x
+    sta DATA0
+    inx
+    dey
+    bne colour
+    plx
+    inx
+    cpx #8
+    bne colours
+
+    lda #$22                ; $11 and $22: 4bpp data drawn as 8bpp shows white
+    sta ADDRL
+    lda #$fa
+    sta ADDRM
+    lda #$ff
+    sta DATA0
+    sta DATA0
+    lda #$44
+    sta ADDRL
+    lda #$ff
+    sta DATA0
+    sta DATA0
+    rts
+
+.table:                     ; light then dark, each GB then R
+    .byte $40, $08, $20, $04
+    .byte $80, $08, $40, $04
+    .byte $80, $00, $40, $00
+    .byte $88, $00, $44, $00
+    .byte $08, $00, $04, $00
+    .byte $08, $08, $04, $04
+    .byte $66, $06, $33, $03
+    .byte $42, $06, $21, $03
+.endproc
+
+; Waits for VSYNC. Interrupts are off, so WAI just carries on when it comes.
+.proc next_frame
+    lda #$01
+    sta ISR
+    wai
+    rts
+.endproc
+
+.proc print
+    pla
+    sta pp
+    pla
+    sta pp+1
+.next:
+    inc pp
+    bne +ok
+    inc pp+1
+.ok:
+    lda (pp)
+    beq done
+    jsr CHROUT
+    bra next
+.done:
+    lda pp+1
+    pha
+    lda pp
+    pha
+    rts
+.endproc
