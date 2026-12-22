@@ -115,6 +115,14 @@ BM.X16Header();
     lda #$0A
     sta $9F3A
 
+    ; the display stops at x 636: the layer runs out of time before it gets to the last pixels, so they'd show what was
+    ; in VERA's line buffers before, which the simulation starts without
+    lda #$02
+    sta $9F25
+    lda #159
+    sta $9F2A
+    stz $9F25
+
     ; wait for vertical blank, so the line the emulator is drawing when it stops for the snapshot is off screen
     lda #$01
     sta $9F27           ; clear the VSYNC flag
