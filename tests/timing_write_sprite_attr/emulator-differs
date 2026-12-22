@@ -1,0 +1,1 @@
+the emulator reads a sprite's palette offset for each word it draws, where VERA takes a sprite's attributes once, when it finds it, so a change splits a sprite part way across

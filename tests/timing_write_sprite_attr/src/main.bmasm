@@ -1,0 +1,143 @@
+import BM="bm.bmasm";
+
+// When a change to a sprite's attributes shows. Sprites 0 to 7 are 64x64 8bpp in a row on lines 80 to 143, each a
+// different colour by its palette offset. Part way along a line around line 100 the palette offsets of sprites 1 and 6
+// are changed, and put back a couple of lines later. VERA reads a sprite's attributes when it finds the sprite, as it
+// draws the next line, so the line being drawn changes for the sprites it hadn't got to yet.
+//
+// beam-sync: the RTL starts at the same place in the frame as the emulator, and the frame compared is the one the
+// writes are made in. The first STP is just after line 480 (VSYNC's interrupt), the second around line 500 of the
+// next frame.
+
+BM.X16Header();
+
+    sei
+    stz $9F25
+    lda #$01
+    sta $9F29
+
+    ; $10000: a 64x64 8bpp sprite image, all colour 1 (with the palette offset, colour offset x 16 + 1)
+    stz $9F20
+    stz $9F21
+    lda #$11
+    sta $9F22
+    lda #$01
+    ldy #16
+.img_page:
+    ldx #0
+.img_byte:
+    sta $9F23
+    dex
+    bne img_byte
+    dey
+    bne img_page
+
+    ; sprites 0 to 7: 64x64 8bpp at y 80, x 0, 72, 144 ..., palette offsets 1 to 8; the rest off
+    stz $9F20
+    lda #$FC
+    sta $9F21
+    lda #$11
+    sta $9F22
+    ldx #0
+.spr:
+    stz $9F23           ; image $10000
+    lda #$88            ; 8bpp
+    sta $9F23
+    lda xlo, x          ; x * 72
+    sta $9F23
+    lda xhi, x
+    sta $9F23
+    lda #80
+    sta $9F23
+    stz $9F23
+    lda #$0C            ; z 3
+    sta $9F23
+    txa
+    inc
+    ora #$F0            ; 64x64, palette offset x + 1
+    sta $9F23
+    inx
+    cpx #8
+    bne spr
+    ldx #0
+.off:
+    stz $9F23
+    dex
+    bne off
+    ldx #0
+.off2:
+    stz $9F23
+    dex
+    bne off2
+    ldx #0
+.off3:
+    stz $9F23
+    dex
+    bne off3
+    ldx #192
+.off4:
+    stz $9F23
+    dex
+    bne off4
+
+    lda #$41            ; sprites on, VGA
+    sta $9F29
+    lda #$01
+    sta $9F26
+    jsr vsync
+    jsr vsync
+
+    stp                 ; the start: line 480
+
+    ldy #24             ; to about line 100
+    jsr wait_lines
+    lda #$0F            ; sprite 1, byte 7
+    sta $9F20
+    lda #$FC
+    sta $9F21
+    lda #$01            ; no increment
+    sta $9F22
+    lda #$FE            ; palette offset 14
+    sta $9F23
+    lda #$37            ; sprite 6, byte 7
+    sta $9F20
+    lda #$FE
+    sta $9F23
+    ldy #2
+    jsr wait_lines
+    lda #$37
+    sta $9F20
+    lda #$F7            ; back to 7
+    sta $9F23
+    lda #$0F
+    sta $9F20
+    lda #$F2            ; back to 2
+    sta $9F23
+    ldy #65             ; to about line 500
+    jsr wait_lines
+
+    stp                 ; the end
+
+.xlo:
+    .byte $00, $48, $90, $D8, $20, $68, $B0, $F8
+.xhi:
+    .byte $00, $00, $00, $00, $01, $01, $01, $01
+
+.vsync:
+    lda #$01
+    sta $9F27
+.wait_vsync:
+    lda $9F27
+    and #$01
+    beq wait_vsync
+    rts
+
+// Y x 1,286 cycles, about 5 lines each
+.wait_lines:
+    ldx #0
+.wait_inner:
+    dex
+    bne wait_inner
+    dey
+    bne wait_lines
+    rts

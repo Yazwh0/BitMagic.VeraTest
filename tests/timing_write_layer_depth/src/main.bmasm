@@ -1,0 +1,109 @@
+import BM="bm.bmasm";
+
+// When a change to a tile layer's colour depth shows. Layer 0 is 8x8 tiles in a checkerboard of solid and striped.
+// Part way along a line around line 100 it goes from 1bpp to 2bpp, and back a couple of lines later. VERA's layer
+// renderer reads the mode as it goes, both for its fetches and for how many pixels a word makes.
+//
+// beam-sync: the RTL starts at the same place in the frame as the emulator, and the frame compared is the one the
+// writes are made in. The first STP is just after line 480 (VSYNC's interrupt), the second around line 500 of the
+// next frame.
+
+BM.X16Header();
+
+    sei
+    stz $9F25
+    lda #$01
+    sta $9F29
+    ; the map at $000, 32x32: a checkerboard of tile 0 and tile 1, colour 1 on 0, starting with tile 0
+    stz $9F20
+    lda #$00
+    sta $9F21
+    lda #$10
+    sta $9F22
+    ldy #0              ; row
+.map_row0:
+    ldx #0              ; column
+.map_col0:
+    txa
+    sta $30
+    tya
+    clc
+    adc $30
+    adc #0
+    and #1
+    sta $9F23
+    lda #$01
+    sta $9F23
+    inx
+    cpx #32
+    bne map_col0
+    iny
+    cpy #32
+    bne map_row0
+    ; tile 0 at $10000 solid, tile 1 at $10008 stripes, 4 on and 4 off
+    stz $9F20
+    stz $9F21
+    lda #$11
+    sta $9F22
+    lda #$FF
+    ldx #8
+.solid:
+    sta $9F23
+    dex
+    bne solid
+    lda #$F0
+    ldx #8
+.stripes:
+    sta $9F23
+    dex
+    bne stripes
+    stz $9F2D           ; 32x32 map, 1bpp tiles
+    stz $9F2E           ; map at $00000
+    lda #$80            ; tiles at $10000, 8x8
+    sta $9F2F
+    stz $9F30
+    stz $9F31
+    stz $9F32
+    stz $9F33
+    lda #$02
+    sta $9F2C           ; border red
+    lda #$11
+    sta $9F29           ; layer 0 on
+
+    lda #$01
+    sta $9F26
+    jsr vsync
+    jsr vsync
+
+    stp                 ; the start: line 480
+
+    ldy #25             ; to about line 100
+    jsr wait_lines
+    lda #$01            ; 2bpp
+    sta $9F2D
+    ldy #2
+    jsr wait_lines
+    stz $9F2D           ; 1bpp
+    ldy #82             ; to about line 500
+    jsr wait_lines
+
+    stp                 ; the end
+
+.vsync:
+    lda #$01
+    sta $9F27
+.wait_vsync:
+    lda $9F27
+    and #$01
+    beq wait_vsync
+    rts
+
+// Y x 1,286 cycles, about 5 lines each
+.wait_lines:
+    ldx #0
+.wait_inner:
+    dex
+    bne wait_inner
+    dey
+    bne wait_lines
+    rts

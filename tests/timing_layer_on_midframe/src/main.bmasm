@@ -1,0 +1,93 @@
+import BM="bm.bmasm";
+
+// Turning layer 0 on part way through the screen. Layer 0 is a 1bpp bitmap. It's on, all colour 0, for a couple of
+// frames, then turned off and pointed at a striped bitmap, and turned on again around line 240. A layer that's off
+// asks for VRAM but never gets it, so it draws nothing: the rest of the line it comes on in shows its line buffer as
+// it was (colour 0 here, so the RTL's empty buffers match), and the line being drawn only from where the renderer starts
+// again, at the beginning of the line.
+//
+// beam-sync: the RTL starts at the same place in the frame as the emulator, and the frame compared is the one the
+// writes are made in. The first STP is just after line 480 (VSYNC's interrupt), the second around line 500 of the
+// next frame.
+
+BM.X16Header();
+
+    sei
+    stz $9F25
+    lda #$01
+    sta $9F29           ; VGA, nothing on while VRAM is filled
+
+    stz $9F20
+    stz $9F21
+    lda #$10
+    sta $9F22
+    lda #$00
+    jsr fill            ; $00000: the first bitmap
+    stz $9F20
+    stz $9F21
+    lda #$11
+    sta $9F22
+    lda #$F0
+    jsr fill            ; $10000: stripes, 4 on and 4 off
+
+    lda #$04            ; bitmap, 1bpp
+    sta $9F2D
+    lda #$01            ; bitmap at $00000, 640 wide
+    sta $9F2F
+    stz $9F31
+    lda #$02            ; border red
+    sta $9F2C
+    lda #$11            ; layer 0 on
+    sta $9F29
+
+    lda #$01
+    sta $9F26
+    jsr vsync
+    jsr vsync
+    lda #$01            ; layer 0 off
+    sta $9F29
+    lda #$81            ; and at $10000, the stripes
+    sta $9F2F
+    jsr vsync
+
+    stp                 ; the start: line 480
+
+    ldy #57             ; about 285 lines, to line 240
+    jsr wait_lines
+    lda #$11
+    sta $9F29           ; layer 0 on
+    ldy #52             ; about 260 lines, to line 500
+    jsr wait_lines
+
+    stp                 ; the end
+
+.fill:
+    ldy #$96
+.fill_page:
+    ldx #0
+.fill_byte:
+    sta $9F23
+    dex
+    bne fill_byte
+    dey
+    bne fill_page
+    rts
+
+.vsync:
+    lda #$01
+    sta $9F27
+.wait_vsync:
+    lda $9F27
+    and #$01
+    beq wait_vsync
+    rts
+
+// Y x 1,286 cycles, about 5 lines each
+.wait_lines:
+    ldx #0
+.wait_inner:
+    dex
+    bne wait_inner
+    dey
+    bne wait_lines
+    rts
