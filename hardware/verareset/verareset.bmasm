@@ -1,0 +1,259 @@
+import BM="bm.bmasm";
+
+// VERARESET: how long VERA takes to come back after a reset, on a real X16, and whether VRAM survives it.
+// Writing CTRL with bit 7 set has VERA reload its FPGA from flash. Until it's done it isn't on the bus, so DC_HSCALE
+// reads 0 rather than the $80 it has after a reset. This counts milliseconds until it reads $80, puts the text screen
+// back and prints the time. BitMagic's emulator takes 100ms (VERA_RESET_CYCLES), which is a guess: this is to check it.
+// It also writes 16 bytes to VRAM before the reset and reads them after, as VRAM isn't part of the FPGA's image.
+
+
+void say(string text)
+{
+    jsr print
+    BM.Petscii(text);
+}
+
+BM.X16Header();
+    jmp main
+
+.const CHROUT $ffd2
+.const CINT $ff81
+.const CTRL $9f25
+.const ADDR_L $9f20
+.const ADDR_M $9f21
+.const ADDR_H $9f22
+.const DATA0 $9f23
+.const DC_HSCALE $9f2a
+
+.segment ZP $22 $5d
+    .padvar ushort pp       ; print's text
+.endsegment
+
+.segment BSS $8000 $0100
+    .padvar ushort count
+    .padvar byte digit_started
+    .padvar ushort ms
+    .padvar byte vram_bad
+.endsegment
+
+.proc main
+    say("RESETTING VERA...\r");
+
+    ; 16 bytes at VRAM $04000, nothing the KERNAL uses
+    jsr vram_address
+    ldx #0
+.write:
+    txa
+    eor #$a5
+    sta DATA0
+    inx
+    cpx #16
+    bne write
+
+    sei                 ; VERA raises no interrupts once it resets, and the KERNAL's handler needs it
+    stz ms
+    stz ms+1
+    stz CTRL            ; DCSEL 0, so DC_HSCALE is at $9F2A
+    lda #$80
+    sta CTRL
+
+    ; once round is 8000 cycles, 1ms at 8MHz: 6 to check, 7937 for the delay, 9 to count, 45 of padding, 3 back
+.wait:
+    lda DC_HSCALE       ; 4
+    bne back            ; 2
+    ldx #16             ; 2
+.outer:
+    ldy #98             ; 2
+.inner:
+    dey                 ; 2
+    bne inner           ; 3, 2 the last time
+    dex                 ; 2
+    bne outer           ; 3, 2 the last time
+    inc ms              ; 6
+    bne same            ; 3 (every 256ms 2, and 6 more for the high byte)
+    inc ms+1
+.same:
+    nop                 ; 21 nops and a bit: 45
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+    bit $00
+    bra wait            ; 3
+
+.back:
+    ; check VRAM before the KERNAL writes anything
+    stz vram_bad
+    jsr vram_address
+    ldx #0
+.read:
+    txa
+    eor #$a5
+    cmp DATA0
+    beq +same_byte
+    inc vram_bad
+.same_byte:
+    inx
+    cpx #16
+    bne read
+
+    jsr CINT
+    cli
+
+    say("VERA CAME BACK AFTER ");
+    lda ms
+    ldx ms+1
+    jsr print_dec16
+    say(" MS.\rBITMAGIC TAKES 100 MS.\r");
+
+    lda vram_bad
+    bne +changed
+    say("VRAM KEPT ITS 16 BYTES.\r");
+    bra version
+.changed:
+    say("VRAM CHANGED: ");
+    lda vram_bad
+    ldx #0
+    jsr print_dec16
+    say(" OF THE 16 BYTES WERE DIFFERENT.\r");
+
+.version:
+    say("VERA ");
+    jsr print_version
+    say("\r");
+    rts
+.endproc
+
+; DATA0 at VRAM $04000, incrementing by 1
+.proc vram_address
+    stz CTRL
+    stz ADDR_L
+    lda #$40
+    sta ADDR_M
+    lda #$10
+    sta ADDR_H
+    rts
+.endproc
+
+; ---------------------------------------------------------------------------------------------------------------------
+; Output
+
+.proc print
+    pla
+    sta pp
+    pla
+    sta pp+1
+.next:
+    inc pp
+    bne +ok
+    inc pp+1
+.ok:
+    lda (pp)
+    beq done
+    jsr CHROUT
+    bra next
+.done:
+    lda pp+1
+    pha
+    lda pp
+    pha
+    rts
+.endproc
+
+; A (low) and X (high) in decimal.
+.proc print_dec16
+    sta count
+    stx count+1
+    stz digit_started
+    ldx #0
+.next_power:
+    ldy #0
+.subtract:
+    lda count
+    sec
+    sbc powers, x
+    pha
+    lda count+1
+    sbc powers+1, x
+    bcc +done_digit
+    sta count+1
+    pla
+    sta count
+    iny
+    bra subtract
+.done_digit:
+    pla
+    tya
+    bne +show
+    lda digit_started
+    bne +show
+    cpx #8
+    bne +skip
+.show:
+    tya
+    ora #$30
+    jsr CHROUT
+    lda #1
+    sta digit_started
+.skip:
+    inx
+    inx
+    cpx #10
+    bne next_power
+    rts
+.powers:
+    .word 10000, 1000, 100, 10, 1
+.endproc
+
+; VERA's version, read with DCSEL 63. Leaves CTRL as it was.
+.proc print_version
+    lda CTRL
+    pha
+    lda #%01111110
+    sta CTRL
+    lda $9f29
+    cmp #$56                ; V
+    bne unknown
+    lda $9f2a
+    ldx $9f2b
+    ldy $9f2c
+    sta count
+    pla
+    sta CTRL
+    phy
+    phx
+    lda count
+    ldx #0
+    jsr print_dec16
+    lda #$2e
+    jsr CHROUT
+    pla
+    ldx #0
+    jsr print_dec16
+    lda #$2e
+    jsr CHROUT
+    pla
+    ldx #0
+    jmp print_dec16
+.unknown:
+    pla
+    sta CTRL
+    say("OF UNKNOWN VERSION");
+    rts
+.endproc
